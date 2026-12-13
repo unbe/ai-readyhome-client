@@ -176,10 +176,6 @@ uv run python -m unittest discover -s tests -v
 
 ---
 
-## Protocol Notes (Extracted from `readyhome+_3.5.0_APKPure.xapk`)
+## Architecture & API Reference
 
-- **GraphQL endpoint:** `https://wwz.v2.api.htb.services/graphql/`
-- **Auth flow:** `initSession` requires the app's static `scope: "INI"` JWT in `Authorization: Bearer <token>`. Subsequent calls use `sessionToken`. On HTTP `401`, `renewSession` is called with `Authorization: Bearer <refreshToken>`.
-- **QR / EVSE-ID parsing:** `extract_evse_id()` and `normalize_evse_id()` mirror `RegexUtils.EVSEID_REGEX` from the app.
-- **Start flow:** `attemptStartCharging` → poll `attemptStartChargingStatus` until `status == "charge_log_attached"` → poll `chargeLogByID` until `status == "started"`.
-- **Stop flow:** `stopCharging` expects `BaseChargeLog.id` (NOT `sessionId`) as `$transactionID`.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full reverse-engineered protocol specification, including all endpoints, WWZ feature flags, all 59 GraphQL operations, object/fragment schemas, input types, enums, and `pyreadyhome` client coverage.

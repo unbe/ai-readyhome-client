@@ -1,6 +1,6 @@
 # Project Memory — `pyreadyhome`
 
-Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPure.xapk` (`com.hastobe.wwzenergieag`, versionCode `332400`, versionName `3.5.0`, built on the has.to.be / ChargePoint Austria `be.ENERGISED` / `eDriver.APP` platform) and the architecture of the `pyreadyhome` Python client.
+Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPure.xapk` (`com.hastobe.wwzenergieag`, versionCode `332400`, versionName `3.5.0`, built on the has.to.be / ChargePoint Austria `be.ENERGISED` / `eDriver.APP` platform) and the architecture of the `pyreadyhome` Python client. See `ARCHITECTURE.md` for the complete catalog of endpoints, WWZ feature flags, all 59 GraphQL operations, 32 fragments, 17 input types, and 19 enums.
 
 ## Backend & Transport
 
