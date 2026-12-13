@@ -542,6 +542,93 @@ class TestCli(unittest.TestCase):
             saved = json.loads(token_path.read_text(encoding="utf-8"))
             self.assertEqual(saved, {"session_token": "cli-sess", "refresh_token": "cli-ref"})
 
+    def test_cli_ask_password_prompts_and_logs_in(self) -> None:
+        with (
+            patch("pyreadyhome.cli.getpass.getpass", return_value="term-secret") as mock_getpass,
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+        ):
+            from pyreadyhome.models import SessionTokens
+
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+
+            def fake_login(username: str, password: str) -> Any:
+                instance.session_token = "cli-sess"
+                instance.refresh_token = "cli-ref"
+                return SessionTokens("cli-sess", "cli-ref")
+
+            instance.login.side_effect = fake_login
+            instance.get_active_sessions.return_value = []
+
+            code = cli.main(["--username", "u@example.com", "--ask-password", "sessions"])
+
+        self.assertEqual(code, 0)
+        mock_getpass.assert_called_once_with("Password: ")
+        instance.login.assert_called_once_with("u@example.com", "term-secret")
+
+    def test_cli_ask_password_requires_username(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "READYHOME_USERNAME"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("pyreadyhome.cli.getpass.getpass") as mock_getpass,
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+        ):
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+
+            code = cli.main(["--ask-password", "sessions"])
+
+        self.assertEqual(code, 1)
+        mock_getpass.assert_not_called()
+
+    def test_cli_ask_password_empty_or_eof_fails_cleanly(self) -> None:
+        for side_effect in ["", EOFError()]:
+            with self.subTest(side_effect=repr(side_effect)):
+                with (
+                    patch("pyreadyhome.cli.getpass.getpass", side_effect=[side_effect]),
+                    patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                ):
+                    instance = mock_cls.return_value.__enter__.return_value
+                    instance.session_token = None
+                    instance.refresh_token = None
+
+                    code = cli.main(["--username", "u@example.com", "--ask-password", "sessions"])
+
+                self.assertEqual(code, 1)
+                instance.login.assert_not_called()
+
+    def test_cli_ask_password_skips_prompt_when_token_file_has_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            token_path = Path(tmpdir) / "tokens.json"
+            token_path.write_text(
+                json.dumps({"session_token": "saved-sess", "refresh_token": "saved-ref"}),
+                encoding="utf-8",
+            )
+
+            with (
+                patch("pyreadyhome.cli.getpass.getpass") as mock_getpass,
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = "saved-sess"
+                instance.refresh_token = "saved-ref"
+                instance.get_active_sessions.return_value = []
+
+                code = cli.main(
+                    [
+                        "--token-file",
+                        str(token_path),
+                        "--ask-password",
+                        "sessions",
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            mock_getpass.assert_not_called()
+            instance.login.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

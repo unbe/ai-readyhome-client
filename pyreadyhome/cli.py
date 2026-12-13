@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -67,6 +68,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Account password (or READYHOME_PASSWORD env var)",
     )
     parser.add_argument(
+        "--ask-password",
+        action="store_true",
+        help="Prompt for account password on the terminal without echoing",
+    )
+    parser.add_argument(
         "--token-file",
         type=Path,
         default=None,
@@ -120,13 +126,27 @@ def _build_parser() -> argparse.ArgumentParser:
 def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> None:
     if client.session_token:
         return
-    if args.username and args.password:
-        tokens = client.login(args.username, args.password)
+    if args.ask_password:
+        if not args.username:
+            raise ReadyHomeError(
+                "Username required: provide --username or READYHOME_USERNAME when using --ask-password."
+            )
+        try:
+            password = getpass.getpass("Password: ")
+        except (EOFError, KeyboardInterrupt) as exc:
+            raise ReadyHomeError("Password prompt cancelled.") from exc
+        if not password:
+            raise ReadyHomeError("Password cannot be empty.")
+    else:
+        password = args.password
+
+    if args.username and password:
+        tokens = client.login(args.username, password)
         _save_tokens(args.token_file, tokens)
         return
     raise ReadyHomeError(
-        "Authentication required: provide --username/--password (or READYHOME_USERNAME/"
-        "READYHOME_PASSWORD) or a --token-file containing an existing session."
+        "Authentication required: provide --username/--password (or --ask-password, "
+        "READYHOME_USERNAME/READYHOME_PASSWORD) or a --token-file containing an existing session."
     )
 
 

@@ -37,16 +37,22 @@ uv run readyhome --help
 
 ## Authentication & Token Caching
 
-You can authenticate either with CLI flags or environment variables:
+You can authenticate with CLI flags, environment variables, or an interactive terminal prompt:
 
 ```bash
 export READYHOME_USERNAME="you@example.com"
 export READYHOME_PASSWORD="your-password"
 ```
 
+To enter the password interactively without echoing it to the terminal or storing it in shell history, pass `--ask-password`:
+
+```bash
+uv run readyhome --username you@example.com --ask-password --token-file ~/.readyhome_tokens.json sessions
+```
+
 Pass `--token-file` (for example `~/.readyhome_tokens.json`) to persist `session_token` and `refresh_token` between runs. The token file is written with `0600` permissions, and whenever the client refreshes an expired session token on HTTP `401`, it updates the token file automatically.
 
-Once tokens are saved in `--token-file`, you do not need to pass `--username` or `--password` on subsequent commands.
+Once tokens are saved in `--token-file`, you do not need to pass `--username`, `--password`, or `--ask-password` on subsequent commands.
 
 ---
 
@@ -64,7 +70,7 @@ You can target a known charger using either:
 Global options must come **before** the subcommand:
 
 ```text
-uv run readyhome [--username USER] [--password PASS] [--token-file PATH] [--json] <command> ...
+uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-file PATH] [--json] <command> ...
 ```
 
 ### Check charger & active session status
