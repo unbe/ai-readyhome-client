@@ -15,26 +15,23 @@ Python client and CLI replicating the **WWZ readyhome+** Android app (`com.hasto
 
 ## Requirements & Setup
 
-- Python **3.10+**
-- `requests>=2.28`
-
-### Option 1: Install in a virtual environment (recommended)
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-```
-
-This installs the `readyhome` CLI command into the virtual environment.
-
-### Option 2: Run directly from the repository root (no install)
-
-If `requests` is already installed in your Python environment, you can run the CLI module directly from `/Users/artem/src/pyreadyhome`:
+- [uv](https://docs.astral.sh/uv/)
+- Python **3.10+** (`.python-version` targets `3.13`)
+- `requests>=2.28` (managed automatically by `uv`)
 
 ```bash
-python3 -m pyreadyhome.cli --help
+uv sync
 ```
+
+This creates `.venv`, installs `pyreadyhome` in editable mode along with its dependencies (including dev tools like `pytest`), and uses `uv.lock`.
+
+You can run commands directly via `uv run` without activating `.venv`:
+
+```bash
+uv run readyhome --help
+```
+
+*(Alternatively, activate `.venv/bin/activate` and run `readyhome ...` directly.)*
 
 ---
 
@@ -67,25 +64,25 @@ You can target a known charger using either:
 Global options must come **before** the subcommand:
 
 ```text
-readyhome [--username USER] [--password PASS] [--token-file PATH] [--json] <command> ...
+uv run readyhome [--username USER] [--password PASS] [--token-file PATH] [--json] <command> ...
 ```
 
 ### Check charger & active session status
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json status --evse-id "CH*WWZ*E123456"
+uv run readyhome --token-file ~/.readyhome_tokens.json status --evse-id "CH*WWZ*E123456"
 ```
 
 Add `--json` before the subcommand for machine-readable JSON output:
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json --json status --evse-id "CH*WWZ*E123456"
+uv run readyhome --token-file ~/.readyhome_tokens.json --json status --evse-id "CH*WWZ*E123456"
 ```
 
 ### List active charging sessions
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json sessions
+uv run readyhome --token-file ~/.readyhome_tokens.json sessions
 ```
 
 ### List available payment cards / tags
@@ -93,8 +90,8 @@ readyhome --token-file ~/.readyhome_tokens.json sessions
 List all cards on your account, or filter to cards valid for a specific charger:
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json cards
-readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E123456"
+uv run readyhome --token-file ~/.readyhome_tokens.json cards
+uv run readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E123456"
 ```
 
 ### Start charging
@@ -102,7 +99,7 @@ readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E123456"
 By default, `start` picks your first active non-preauth payment card's `tagId` and polls until the session reaches `started` (up to `--timeout` seconds, default `60.0`, polling every `--poll-interval` seconds, default `2.0`):
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json start --evse-id "CH*WWZ*E123456"
+uv run readyhome --token-file ~/.readyhome_tokens.json start --evse-id "CH*WWZ*E123456"
 ```
 
 Useful `start` options:
@@ -117,10 +114,10 @@ Useful `start` options:
 Stop the active session on a known charger, by specific `ChargeLog` ID, or stop all active sessions:
 
 ```bash
-readyhome --token-file ~/.readyhome_tokens.json stop --evse-id "CH*WWZ*E123456"
-readyhome --token-file ~/.readyhome_tokens.json stop --connector-id "CONNECTOR_ID"
-readyhome --token-file ~/.readyhome_tokens.json stop --charge-log-id "CHARGE_LOG_ID"
-readyhome --token-file ~/.readyhome_tokens.json stop --all
+uv run readyhome --token-file ~/.readyhome_tokens.json stop --evse-id "CH*WWZ*E123456"
+uv run readyhome --token-file ~/.readyhome_tokens.json stop --connector-id "CONNECTOR_ID"
+uv run readyhome --token-file ~/.readyhome_tokens.json stop --charge-log-id "CHARGE_LOG_ID"
+uv run readyhome --token-file ~/.readyhome_tokens.json stop --all
 ```
 
 ---
@@ -154,7 +151,9 @@ with ReadyHomeClient() as client:
 All unit tests mock HTTP calls to the GraphQL API:
 
 ```bash
-python3 -m unittest discover -s tests -v
+uv run pytest -v
+# or with standard-library unittest:
+uv run python -m unittest discover -s tests -v
 ```
 
 ---

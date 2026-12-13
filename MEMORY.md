@@ -50,3 +50,10 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 - `models.py`: frozen dataclasses with defensive `.from_dict()` constructors.
 - `client.py`: `ReadyHomeClient` with `requests.Session`, automatic 401 token refresh, status/session queries, and start/stop orchestration.
 - `cli.py`: `readyhome` CLI with `--token-file` (saved with `0600` permissions), `--json`, and `status`/`sessions`/`cards`/`start`/`stop` subcommands.
+
+## Packaging & Tooling (`uv`)
+
+- Managed with `uv` (`pyproject.toml`, `uv.lock`, `.python-version` pinned to `3.13`, `requires-python = ">=3.10"`).
+- Build backend: `hatchling` (`hatchling.build` with wheel packages `["pyreadyhome"]`).
+- `[dependency-groups]` includes `dev = ["pytest>=8.0"]`.
+- `.venv/` is gitignored; run commands via `uv sync` and `uv run ...`.
