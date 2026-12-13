@@ -16,9 +16,10 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 1. **`initSession` requires a static RS512 init JWT (`scope: "INI"`):**
    - `BrandingHolder` embeds a static JWT (`iss: "wwz.v2.api.htb.services"`, `aud: ["8bf653aa-5009-4f64-bc1f-fc98030bb21e"]`) sent as `Authorization: Bearer <DEFAULT_LOGIN_TOKEN>` on `initSession($username: String!, $password: String!)` and `initAnonymousSession`.
    - Errors with `extensions.code == "EMAIL_CONFIRMATION_REQUIRED"` map to `EmailConfirmationRequiredError`.
-2. **Authenticated requests & refresh flow:**
-   - All normal queries/mutations send `Authorization: Bearer <sessionToken>`.
-   - On HTTP `401`, `renewSession` is called with `Authorization: Bearer <refreshToken>` (no variables) to obtain a new `{sessionToken, refreshToken}` pair, then the original request is retried once.
+2. **Dual side-by-side auth scopes (`AuthScope` — `INIT`, `ANONYMOUS`, `USER`):**
+   - `ReadyHomeClient` stores user tokens (`session_token`, `refresh_token`) and anonymous `ANYM` tokens (`anon_session_token`, `anon_refresh_token`) side by side, with **no cross-scope fallback**.
+   - `AuthScope.ANONYMOUS` (`get_connector`, `get_connector_by_evse_id`, `get_charging_point`, `has_remote_commands`) uses `anon_session_token` (auto-calling `login_anonymous()` if unset) and refreshes via `renew_anonymous_session()` on HTTP `401`.
+   - `AuthScope.USER` (`get_user`, `get_charge_history`, `get_active_sessions`, `get_charge_log`, `get_available_cards`, `get_cards`, `attempt_start_charging`, `get_start_attempt_status`, `remote_start_direct`, `stop_charging`) strictly requires `session_token` (raising `AuthenticationError` if unset) and refreshes via `renew_session()` on HTTP `401`.
 
 ## QR / EVSE-ID Parsing (`RegexUtils`, `QrScanActivity`)
 
@@ -52,8 +53,8 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 - `qr.py`: `EVSEID_REGEX` extraction/normalization.
 - `queries.py`: exact GraphQL operations and fragments extracted from `classes2.dex`.
 - `models.py`: frozen dataclasses with defensive `.from_dict()` constructors.
-- `client.py`: `ReadyHomeClient` with `requests.Session`, automatic 401 token refresh, status/session queries, and start/stop orchestration.
-- `cli.py`: `readyhome` CLI with `--token-file` (default `./.readyhome.json`, saved with `0600` permissions), `--json`, `login`, `status`, `sessions` (`--status {all,started,stopped}`, `--limit`, `--offset`), `cards`, `start`, and `stop` subcommands.
+- `client.py`: `ReadyHomeClient` with `requests.Session`, explicit `AuthScope` enforcement (`INIT`/`ANONYMOUS`/`USER`), side-by-side token refresh, status/session queries, and start/stop orchestration.
+- `cli.py`: `readyhome` CLI with `--token-file` (default `./.readyhome.json`, storing both user and anonymous tokens side by side with `0600` permissions), `--json`, `login` (`--anonymous`), `connector` (anonymous-only), `status`, `sessions` (`--status {all,started,stopped}`, `--limit`, `--offset`), `cards`, `start`, and `stop` subcommands.
 
 ## Packaging & Tooling (`uv`)
 

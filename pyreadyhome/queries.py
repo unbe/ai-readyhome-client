@@ -7,6 +7,11 @@ INIT_SESSION = (
     "fragment SessionResponse on SessionAuthenticationResponse { sessionToken refreshToken }"
 )
 
+INIT_ANONYMOUS_SESSION = (
+    "mutation initAnonymousSession { initAnonymousSession { __typename ...SessionResponse } }  "
+    "fragment SessionResponse on SessionAuthenticationResponse { sessionToken refreshToken }"
+)
+
 RENEW_SESSION = (
     "mutation renewSession { renewSession { __typename ...SessionResponse } }  "
     "fragment SessionResponse on SessionAuthenticationResponse { sessionToken refreshToken }"

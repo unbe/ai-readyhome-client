@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from enum import Enum
 from typing import Any
 
 import requests
@@ -39,6 +40,14 @@ from .models import (
 from .qr import normalize_evse_id
 
 
+class AuthScope(Enum):
+    """Explicit authorization scope required by each GraphQL operation."""
+
+    INIT = "init"
+    ANONYMOUS = "anonymous"
+    USER = "user"
+
+
 class ReadyHomeClient:
     """Synchronous client replicating the readyhome+ mobile app GraphQL workflow."""
 
@@ -49,6 +58,8 @@ class ReadyHomeClient:
         login_token: str = DEFAULT_LOGIN_TOKEN,
         session_token: str | None = None,
         refresh_token: str | None = None,
+        anon_session_token: str | None = None,
+        anon_refresh_token: str | None = None,
         user_agent: str = DEFAULT_USER_AGENT,
         accept_language: str = DEFAULT_ACCEPT_LANGUAGE,
         timeout: float = DEFAULT_TIMEOUT,
@@ -58,6 +69,8 @@ class ReadyHomeClient:
         self.login_token = login_token
         self.session_token = session_token
         self.refresh_token = refresh_token
+        self.anon_session_token = anon_session_token
+        self.anon_refresh_token = anon_refresh_token
         self.user_agent = user_agent
         self.accept_language = accept_language
         self.timeout = timeout
@@ -75,23 +88,38 @@ class ReadyHomeClient:
         if self._owns_session:
             self._session.close()
 
+    def _resolve_auth_token(self, auth: AuthScope) -> str:
+        if auth is AuthScope.INIT:
+            return self.login_token
+        if auth is AuthScope.ANONYMOUS:
+            if not self.anon_session_token:
+                self.login_anonymous()
+            if not self.anon_session_token:
+                raise AuthenticationError("Anonymous authentication failed.")
+            return self.anon_session_token
+        if auth is AuthScope.USER:
+            if not self.session_token:
+                raise AuthenticationError("User authentication required. Call login() first.")
+            return self.session_token
+        raise ValueError(f"Unsupported auth scope: {auth}")
+
     def _execute(
         self,
         query: str,
         variables: dict[str, Any] | None = None,
         *,
         operation_name: str | None = None,
+        auth: AuthScope = AuthScope.USER,
         auth_token: str | None = None,
         allow_refresh: bool = True,
     ) -> dict[str, Any]:
-        token = auth_token if auth_token is not None else self.session_token
+        token = auth_token if auth_token is not None else self._resolve_auth_token(auth)
         headers = {
             "User-Agent": self.user_agent,
             "Accept-Language": self.accept_language,
             "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
         }
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
 
         payload: dict[str, Any] = {
             "query": query,
@@ -107,15 +135,25 @@ class ReadyHomeClient:
             timeout=self.timeout,
         )
 
-        if response.status_code == 401 and allow_refresh and auth_token is None and self.refresh_token:
-            self.renew_session()
-            return self._execute(
-                query,
-                variables,
-                operation_name=operation_name,
-                auth_token=None,
-                allow_refresh=False,
-            )
+        if response.status_code == 401 and allow_refresh and auth_token is None:
+            if auth is AuthScope.USER and self.refresh_token:
+                self.renew_session()
+                return self._execute(
+                    query,
+                    variables,
+                    operation_name=operation_name,
+                    auth=auth,
+                    allow_refresh=False,
+                )
+            if auth is AuthScope.ANONYMOUS and self.anon_refresh_token:
+                self.renew_anonymous_session()
+                return self._execute(
+                    query,
+                    variables,
+                    operation_name=operation_name,
+                    auth=auth,
+                    allow_refresh=False,
+                )
 
         if response.status_code in (401, 403):
             raise AuthenticationError(
@@ -138,13 +176,13 @@ class ReadyHomeClient:
     # ------------------------------------------------------------------
 
     def login(self, username: str, password: str) -> SessionTokens:
-        """Authenticate with username/password and store the returned tokens."""
+        """Authenticate with username/password and store the returned user tokens."""
         try:
             data = self._execute(
                 queries.INIT_SESSION,
                 {"username": username, "password": password},
                 operation_name="initSession",
-                auth_token=self.login_token,
+                auth=AuthScope.INIT,
                 allow_refresh=False,
             )
         except GraphQLError as exc:
@@ -163,8 +201,29 @@ class ReadyHomeClient:
         self.refresh_token = tokens.refresh_token
         return tokens
 
+    def login_anonymous(self) -> SessionTokens:
+        """Acquire an anonymous (ANYM) session without user credentials."""
+        try:
+            data = self._execute(
+                queries.INIT_ANONYMOUS_SESSION,
+                operation_name="initAnonymousSession",
+                auth=AuthScope.INIT,
+                allow_refresh=False,
+            )
+        except GraphQLError as exc:
+            raise AuthenticationError(str(exc)) from exc
+
+        session_data = data.get("initAnonymousSession")
+        if not session_data:
+            raise AuthenticationError("Anonymous login succeeded without returning session tokens.")
+
+        tokens = SessionTokens.from_dict(session_data)
+        self.anon_session_token = tokens.session_token
+        self.anon_refresh_token = tokens.refresh_token
+        return tokens
+
     def renew_session(self, refresh_token: str | None = None) -> SessionTokens:
-        """Refresh session and refresh tokens using the current refresh token."""
+        """Refresh user session and refresh tokens using the current user refresh token."""
         token = refresh_token or self.refresh_token
         if not token:
             raise AuthenticationError("No refresh token available.")
@@ -188,9 +247,34 @@ class ReadyHomeClient:
         self.refresh_token = tokens.refresh_token
         return tokens
 
+    def renew_anonymous_session(self, refresh_token: str | None = None) -> SessionTokens:
+        """Refresh anonymous session and refresh tokens using the anonymous refresh token."""
+        token = refresh_token or self.anon_refresh_token
+        if not token:
+            raise AuthenticationError("No anonymous refresh token available.")
+
+        try:
+            data = self._execute(
+                queries.RENEW_SESSION,
+                operation_name="renewSession",
+                auth_token=token,
+                allow_refresh=False,
+            )
+        except GraphQLError as exc:
+            raise AuthenticationError("Anonymous refresh token refreshing failed.") from exc
+
+        session_data = data.get("renewSession")
+        if not session_data or not session_data.get("sessionToken"):
+            raise AuthenticationError("Anonymous refresh token refreshing failed.")
+
+        tokens = SessionTokens.from_dict(session_data)
+        self.anon_session_token = tokens.session_token
+        self.anon_refresh_token = tokens.refresh_token
+        return tokens
+
     def get_user(self) -> dict[str, Any]:
-        """Return the authenticated contact profile."""
-        data = self._execute(queries.USERDATA, operation_name="userdata")
+        """Return the authenticated contact profile (requires user auth)."""
+        data = self._execute(queries.USERDATA, operation_name="userdata", auth=AuthScope.USER)
         return data.get("contact") or {}
 
     # ------------------------------------------------------------------
@@ -198,12 +282,13 @@ class ReadyHomeClient:
     # ------------------------------------------------------------------
 
     def get_connector_by_evse_id(self, evse_id_or_qr: str) -> Connector:
-        """Resolve a connector from an EVSE-ID or scanned QR code string."""
+        """Resolve a connector from an EVSE-ID or scanned QR code (uses anonymous auth)."""
         evse_id = normalize_evse_id(evse_id_or_qr)
         data = self._execute(
             queries.CONNECTOR_FOR_EVSEID,
             {"evseId": evse_id},
             operation_name="connectorForEvseid",
+            auth=AuthScope.ANONYMOUS,
         )
         connector_data = data.get("connectorByEvseId")
         if not connector_data:
@@ -211,11 +296,12 @@ class ReadyHomeClient:
         return Connector.from_dict(connector_data)
 
     def get_connector(self, connector_id: str) -> Connector:
-        """Fetch a connector by its internal connector ID."""
+        """Fetch a connector by its internal connector ID (uses anonymous auth)."""
         data = self._execute(
             queries.CONNECTOR_BY_ID,
             {"conId": connector_id},
             operation_name="connectorById",
+            auth=AuthScope.ANONYMOUS,
         )
         connector_data = data.get("connector")
         if not connector_data:
@@ -223,11 +309,12 @@ class ReadyHomeClient:
         return Connector.from_dict(connector_data)
 
     def get_charging_point(self, cp_id: str) -> ChargingPoint:
-        """Fetch charging point details by station ID."""
+        """Fetch charging point details by station ID (uses anonymous auth)."""
         data = self._execute(
             queries.CP_BY_ID,
             {"cpId": cp_id},
             operation_name="cpById",
+            auth=AuthScope.ANONYMOUS,
         )
         cp_data = data.get("cp")
         if not cp_data:
@@ -235,11 +322,12 @@ class ReadyHomeClient:
         return ChargingPoint.from_dict(cp_data)
 
     def has_remote_commands(self, cp_id: str) -> bool:
-        """Check whether a charging point supports remote start/stop commands."""
+        """Check whether a charging point supports remote commands (uses anonymous auth)."""
         data = self._execute(
             queries.CP_CAPABILITIES,
             {"id": cp_id},
             operation_name="cpCapabilities",
+            auth=AuthScope.ANONYMOUS,
         )
         caps = data.get("cpCapabilities") or {}
         return bool(caps.get("hasRemoteCommands", False))
@@ -262,6 +350,7 @@ class ReadyHomeClient:
             queries.CHARGE_LOGS,
             variables,
             operation_name="chargeLogs",
+            auth=AuthScope.USER,
         )
         paged = data.get("chargelogsPaged") or {}
         raw_logs = paged.get("data") or []
@@ -277,6 +366,7 @@ class ReadyHomeClient:
             queries.CHARGE_LOG_BY_ID,
             {"id": charge_log_id},
             operation_name="chargeLogByID",
+            auth=AuthScope.USER,
         )
         log_data = data.get("chargelog")
         if not log_data:
@@ -313,6 +403,7 @@ class ReadyHomeClient:
             queries.AVAILABLE_CARDS_FOR_CHARGING,
             {"connectorId": connector_id},
             operation_name="availableCardsForCharging",
+            auth=AuthScope.USER,
         )
         raw_cards = data.get("availableCardsForChargingProcess") or []
         cards = [PaymentCard.from_dict(item) for item in raw_cards if item]
@@ -322,7 +413,7 @@ class ReadyHomeClient:
 
     def get_cards(self) -> list[PaymentCard]:
         """List all payment cards/contracts associated with the user account."""
-        data = self._execute(queries.LOAD_CARDS, operation_name="loadCards")
+        data = self._execute(queries.LOAD_CARDS, operation_name="loadCards", auth=AuthScope.USER)
         paged = data.get("cardsPaged") or {}
         raw_cards = paged.get("data") or []
         return [PaymentCard.from_dict(item) for item in raw_cards if item]
@@ -337,6 +428,7 @@ class ReadyHomeClient:
             queries.ATTEMPT_START_CHARGING,
             {"input": {"connectorId": connector_id, "tagId": tag_id}},
             operation_name="attemptStartCharging",
+            auth=AuthScope.USER,
         )
         attempt_data = data.get("attemptRemoteStart")
         if not attempt_data:
@@ -349,6 +441,7 @@ class ReadyHomeClient:
             queries.ATTEMPT_START_CHARGING_STATUS,
             {"id": attempt_id},
             operation_name="attemptStartChargingStatus",
+            auth=AuthScope.USER,
         )
         status_data = data.get("remoteStartAttemptStatus")
         if not status_data:
@@ -425,6 +518,7 @@ class ReadyHomeClient:
                 "connector": connector_id,
             },
             operation_name="startCharging",
+            auth=AuthScope.USER,
         )
         result_data = data.get("remoteStart")
         if not result_data:
@@ -437,6 +531,7 @@ class ReadyHomeClient:
             queries.STOP_CHARGING,
             {"transactionID": charge_log_id},
             operation_name="stopCharging",
+            auth=AuthScope.USER,
         )
         stop_data = data.get("remoteStop")
         if not stop_data:

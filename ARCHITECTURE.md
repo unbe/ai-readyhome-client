@@ -74,16 +74,21 @@ Headers sent by the app (`UserAgentInterceptor` + `RequestAuthInterceptor`):
 - `Content-Type`: `application/json`
 - `Authorization`: `Bearer <token>`
 
-### Three-Token Lifecycle
+### Four-Tier Authorization & Side-by-Side Token Lifecycle
 
-1. **Initial Login Token (`DEFAULT_LOGIN_TOKEN`):**
+1. **No Header:** All GraphQL fields return `FORBIDDEN`.
+2. **Initial Login Token (`AuthScope.INIT` / `DEFAULT_LOGIN_TOKEN`):**
    - Embedded in `BrandingHolder` as a static RS512 JWT (`scope: "INI"`, `iss: "wwz.v2.api.htb.services"`, `aud: ["8bf653aa-5009-4f64-bc1f-fc98030bb21e"]`).
-   - Sent in `Authorization: Bearer <DEFAULT_LOGIN_TOKEN>` for `initSession` (and `initAnonymousSession`).
+   - Sent in `Authorization: Bearer <DEFAULT_LOGIN_TOKEN>` for `initSession` and `initAnonymousSession` (also allows `settings`).
    - If the account has not confirmed its email, `errors[0].extensions` includes `"EMAIL_CONFIRMATION_REQUIRED"` (`EmailConfirmationRequiredError`).
-2. **Session Token (`sessionToken`):**
-   - Returned by `initSession` and sent as `Authorization: Bearer <sessionToken>` for all authenticated queries and mutations.
-3. **Refresh Token (`refreshToken`):**
-   - Returned alongside `sessionToken`. On HTTP `401` (`RequestRetryAuthenticator`), the client calls `renewSession` with `Authorization: Bearer <refreshToken>`, stores the new `{sessionToken, refreshToken}` pair, and retries the failed request once.
+3. **Anonymous Session (`AuthScope.ANONYMOUS` / `ANYM`):**
+   - Acquired via `initAnonymousSession` (no user credentials required; 24-hour TTL).
+   - Grants read-only access to `connector`, `connectorByEvseId`, `cp`, `cpCapabilities`, `settings`, and map/filter/occupancy queries; user-scoped fields (`chargelogsPaged`, `availableCardsForChargingProcess`, `cardsPaged`, `contact`) return `FORBIDDEN`.
+   - `pyreadyhome` stores `anon_session_token` / `anon_refresh_token` side by side with user tokens, auto-acquires an `ANYM` session on first anonymous call if missing, and refreshes via `renewSession` on HTTP `401` using `anon_refresh_token`. **Never** falls back to user tokens.
+4. **User Session (`AuthScope.USER`):**
+   - Acquired via `initSession(username, password)` and stored in `session_token` / `refresh_token`.
+   - Required for user-scoped queries and mutations (`userdata`, `chargeLogs`, `chargeLogByID`, `availableCardsForCharging`, `loadCards`, `attemptStartCharging`, `attemptStartChargingStatus`, `startCharging`, `stopCharging`).
+   - On HTTP `401` (`RequestRetryAuthenticator`), the client calls `renewSession` with `Authorization: Bearer <refresh_token>`, stores the updated pair, and retries once. **Never** falls back to anonymous tokens.
 
 ---
 
@@ -133,7 +138,7 @@ All 59 Apollo GraphQL operations compiled into `classes2.dex` are listed below, 
 | --- | --- | --- | --- | --- |
 | `initSession` | `mutation` | `initSession(username: String!, password: String!)` | `...SessionResponse` | `ReadyHomeClient.login()`, `readyhome login` |
 | `renewSession` | `mutation` | `renewSession` | `...SessionResponse` | `ReadyHomeClient.renew_session()`, auto on `401` |
-| `initAnonymousSession` | `mutation` | `initAnonymousSession` | `...SessionResponse` | Not implemented (`anonymous=False`) |
+| `initAnonymousSession` | `mutation` | `initAnonymousSession` | `...SessionResponse` | `ReadyHomeClient.login_anonymous()`, `readyhome login --anonymous`, auto on `AuthScope.ANONYMOUS` calls |
 | `register` | `mutation` | `registerContact(contactProfile: RegisteringContactProfile, additionalFields: [AdditionalRegistrationFieldInput])` | `...BaseRegisterResponse` | Not implemented |
 | `registerAndLogin` | `mutation` | `registerContactAndLogin(contactProfile: RegisteringContactProfile, additionalFields: [AdditionalRegistrationFieldInput])` | `contact { ...BaseRegisterResponse } session { ...BaseLoginResponse }` | Not implemented |
 
@@ -141,10 +146,10 @@ All 59 Apollo GraphQL operations compiled into `classes2.dex` are listed below, 
 
 | Operation | Type | Root Field & Variables | Returns / Fragments | `pyreadyhome` Coverage |
 | --- | --- | --- | --- | --- |
-| `connectorForEvseid` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, `cp { ...BaseChargingPoint }` | `ReadyHomeClient.get_connector_by_evse_id()` (overrides `ignoreMarketingConfiguration: true`), `status`/`cards`/`start`/`stop --evse-id` |
-| `connectorById` | `query` | `connector(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseConnector` | `ReadyHomeClient.get_connector()` (overrides `ignoreMarketingConfiguration: true`), `status`/`stop --connector-id` |
-| `cpById` | `query` | `cp(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseChargingPoint`, `...DetailChargingPoint` | `ReadyHomeClient.get_charging_point()` (library only; overrides `ignoreMarketingConfiguration: true`) |
-| `cpCapabilities` | `query` | `cpCapabilities(id: String!)` | `{ hasRemoteCommands }` | `ReadyHomeClient.has_remote_commands()` (library only) |
+| `connectorForEvseid` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, `cp { ...BaseChargingPoint }` | `ReadyHomeClient.get_connector_by_evse_id()` (`AuthScope.ANONYMOUS`, overrides `ignoreMarketingConfiguration: true`), `connector`/`status`/`cards`/`start`/`stop --evse-id` |
+| `connectorById` | `query` | `connector(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseConnector` | `ReadyHomeClient.get_connector()` (`AuthScope.ANONYMOUS`, overrides `ignoreMarketingConfiguration: true`), `connector`/`status`/`stop --connector-id` |
+| `cpById` | `query` | `cp(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseChargingPoint`, `...DetailChargingPoint` | `ReadyHomeClient.get_charging_point()` (`AuthScope.ANONYMOUS`, library only; overrides `ignoreMarketingConfiguration: true`) |
+| `cpCapabilities` | `query` | `cpCapabilities(id: String!)` | `{ hasRemoteCommands }` | `ReadyHomeClient.has_remote_commands()` (`AuthScope.ANONYMOUS`, library only) |
 | `connectorByEvse` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, slim `cp` subset | Not implemented (`connectorForEvseid` covers this) |
 | `connectors` | `query` | `connectorsPaged(pagination: PaginationFilter, ignoreMarketingConfiguration: false)` | `pagination`, `data { ...BaseConnector }` | Not implemented (map/discovery out of scope) |
 | `Chargepoints` | `query` | `cpsPagedLocationBased(pagination: PaginationFilter, location: LocationFilter, filter: [ConnectorFilter], ignoreMarketingConfiguration: false)` | `pagination`, `data { ...BaseChargingPoint }` | Not implemented |

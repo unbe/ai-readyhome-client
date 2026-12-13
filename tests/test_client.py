@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from pyreadyhome import (
+    AuthenticationError,
     ChargingStartError,
     ChargingStopError,
     ChargingTimeoutError,
@@ -136,7 +137,7 @@ class TestReadyHomeClient(unittest.TestCase):
         self.assertEqual(calls[2].kwargs["headers"]["Authorization"], "Bearer new-sess")
 
     def test_get_connector_by_evse_id_and_not_found(self) -> None:
-        self.client.session_token = "sess"
+        self.client.anon_session_token = "anon-sess"
         self.mock_session.post.return_value = _mock_response(
             200,
             {
@@ -159,10 +160,122 @@ class TestReadyHomeClient(unittest.TestCase):
         self.assertEqual(connector.evse_id, "CH*WWZ*E1001")
         self.assertEqual(connector.status, "Available")
         self.assertEqual(connector.cp.public_name, "Garage Spot 1")
+        self.assertEqual(
+            self.mock_session.post.call_args.kwargs["headers"]["Authorization"],
+            "Bearer anon-sess",
+        )
 
         self.mock_session.post.return_value = _mock_response(200, {"data": {"connectorByEvseId": None}})
         with self.assertRaises(ConnectorNotFoundError):
             self.client.get_connector_by_evse_id("CH*WWZ*E9999")
+
+    def test_login_anonymous_stores_tokens_side_by_side(self) -> None:
+        self.client.session_token = "user-sess"
+        self.client.refresh_token = "user-ref"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "initAnonymousSession": {
+                        "__typename": "SessionAuthenticationResponse",
+                        "sessionToken": "anon-sess",
+                        "refreshToken": "anon-ref",
+                    }
+                }
+            },
+        )
+
+        tokens = self.client.login_anonymous()
+        self.assertEqual(tokens.session_token, "anon-sess")
+        self.assertEqual(tokens.refresh_token, "anon-ref")
+        self.assertEqual(self.client.anon_session_token, "anon-sess")
+        self.assertEqual(self.client.anon_refresh_token, "anon-ref")
+        self.assertEqual(self.client.session_token, "user-sess")
+        self.assertEqual(self.client.refresh_token, "user-ref")
+
+        _, kwargs = self.mock_session.post.call_args
+        self.assertEqual(kwargs["headers"]["Authorization"], f"Bearer {DEFAULT_LOGIN_TOKEN}")
+        self.assertEqual(kwargs["json"]["operationName"], "initAnonymousSession")
+
+    def test_anon_method_never_uses_user_token_and_auto_inits_anon(self) -> None:
+        self.client.session_token = "user-sess"
+        self.client.refresh_token = "user-ref"
+        self.client.anon_session_token = None
+        self.mock_session.post.side_effect = [
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "initAnonymousSession": {
+                            "sessionToken": "auto-anon-sess",
+                            "refreshToken": "auto-anon-ref",
+                        }
+                    }
+                },
+            ),
+            _mock_response(
+                200,
+                {"data": {"connector": {"id": "conn-1", "status": {"simple": "Available"}}}},
+            ),
+        ]
+
+        connector = self.client.get_connector("conn-1")
+        self.assertEqual(connector.id, "conn-1")
+        self.assertEqual(self.client.anon_session_token, "auto-anon-sess")
+        self.assertEqual(self.client.session_token, "user-sess")
+
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], f"Bearer {DEFAULT_LOGIN_TOKEN}")
+        self.assertEqual(calls[0].kwargs["json"]["operationName"], "initAnonymousSession")
+        self.assertEqual(calls[1].kwargs["headers"]["Authorization"], "Bearer auto-anon-sess")
+        self.assertEqual(calls[1].kwargs["json"]["operationName"], "connectorById")
+
+    def test_anon_401_renews_anon_session_without_touching_user_tokens(self) -> None:
+        self.client.session_token = "user-sess"
+        self.client.refresh_token = "user-ref"
+        self.client.anon_session_token = "expired-anon"
+        self.client.anon_refresh_token = "old-anon-ref"
+        self.mock_session.post.side_effect = [
+            _mock_response(401, text="Unauthorized"),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "renewSession": {
+                            "sessionToken": "new-anon-sess",
+                            "refreshToken": "new-anon-ref",
+                        }
+                    }
+                },
+            ),
+            _mock_response(
+                200,
+                {"data": {"connector": {"id": "conn-1", "status": {"simple": "Available"}}}},
+            ),
+        ]
+
+        connector = self.client.get_connector("conn-1")
+        self.assertEqual(connector.id, "conn-1")
+        self.assertEqual(self.client.anon_session_token, "new-anon-sess")
+        self.assertEqual(self.client.anon_refresh_token, "new-anon-ref")
+        self.assertEqual(self.client.session_token, "user-sess")
+        self.assertEqual(self.client.refresh_token, "user-ref")
+
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer expired-anon")
+        self.assertEqual(calls[1].kwargs["headers"]["Authorization"], "Bearer old-anon-ref")
+        self.assertEqual(calls[2].kwargs["headers"]["Authorization"], "Bearer new-anon-sess")
+
+    def test_user_method_never_falls_back_to_anon_token(self) -> None:
+        self.client.anon_session_token = "anon-sess"
+        self.client.anon_refresh_token = "anon-ref"
+        self.client.session_token = None
+
+        with self.assertRaises(AuthenticationError):
+            self.client.get_active_sessions()
+
+        self.mock_session.post.assert_not_called()
 
     def test_get_active_sessions_variables(self) -> None:
         self.client.session_token = "sess"
@@ -207,7 +320,8 @@ class TestReadyHomeClient(unittest.TestCase):
         )
 
     def test_get_charger_status_merges_connector_and_session(self) -> None:
-        self.client.session_token = "sess"
+        self.client.anon_session_token = "anon-sess"
+        self.client.session_token = "user-sess"
         self.mock_session.post.side_effect = [
             _mock_response(
                 200,
@@ -245,6 +359,9 @@ class TestReadyHomeClient(unittest.TestCase):
         self.assertEqual(status.connector_status, "Occupied")
         self.assertEqual(status.energy_consumption, 7.5)
         self.assertEqual(status.active_session.id, "log-100")
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer anon-sess")
+        self.assertEqual(calls[1].kwargs["headers"]["Authorization"], "Bearer user-sess")
 
     def test_get_available_cards_filters_expired(self) -> None:
         self.client.session_token = "sess"
@@ -281,7 +398,8 @@ class TestReadyHomeClient(unittest.TestCase):
 
     @patch("pyreadyhome.client.time.sleep", return_value=None)
     def test_start_charging_full_polling_flow(self, _: MagicMock) -> None:
-        self.client.session_token = "sess"
+        self.client.anon_session_token = "anon-sess"
+        self.client.session_token = "user-sess"
         self.mock_session.post.side_effect = [
             # 1. Resolve EVSE-ID -> connector_id
             _mock_response(
@@ -362,6 +480,10 @@ class TestReadyHomeClient(unittest.TestCase):
             attempt_call.kwargs["json"]["variables"],
             {"input": {"connectorId": "conn-1", "tagId": "TAG-1"}},
         )
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer anon-sess")
+        for user_call in calls[1:]:
+            self.assertEqual(user_call.kwargs["headers"]["Authorization"], "Bearer user-sess")
 
     @patch("pyreadyhome.client.time.sleep", return_value=None)
     def test_start_charging_failure_raises(self, _: MagicMock) -> None:
@@ -433,7 +555,8 @@ class TestReadyHomeClient(unittest.TestCase):
             )
 
     def test_stop_charging_and_stop_charger_use_chargelog_id(self) -> None:
-        self.client.session_token = "sess"
+        self.client.anon_session_token = "anon-sess"
+        self.client.session_token = "user-sess"
         self.mock_session.post.side_effect = [
             # get_connector_by_evse_id
             _mock_response(
@@ -481,6 +604,10 @@ class TestReadyHomeClient(unittest.TestCase):
         stop_call = self.mock_session.post.call_args_list[2]
         self.assertEqual(stop_call.kwargs["json"]["operationName"], "stopCharging")
         self.assertEqual(stop_call.kwargs["json"]["variables"], {"transactionID": "log-REAL-ID"})
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer anon-sess")
+        self.assertEqual(calls[1].kwargs["headers"]["Authorization"], "Bearer user-sess")
+        self.assertEqual(calls[2].kwargs["headers"]["Authorization"], "Bearer user-sess")
 
     def test_stop_charger_no_active_session_raises(self) -> None:
         self.client.session_token = "sess"
@@ -506,6 +633,8 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = None
                 instance.refresh_token = None
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
 
                 def fake_login(username: str, password: str) -> Any:
                     from pyreadyhome.models import SessionTokens
@@ -558,6 +687,8 @@ class TestCli(unittest.TestCase):
             instance = mock_cls.return_value.__enter__.return_value
             instance.session_token = None
             instance.refresh_token = None
+            instance.anon_session_token = None
+            instance.anon_refresh_token = None
 
             def fake_login(username: str, password: str) -> Any:
                 instance.session_token = "cli-sess"
@@ -630,6 +761,8 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = "saved-sess"
                 instance.refresh_token = "saved-ref"
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
                 instance.get_charge_history.return_value = []
 
                 code = cli.main(
@@ -660,6 +793,8 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = None
                 instance.refresh_token = None
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
 
                 def fake_login(username: str, password: str) -> Any:
                     instance.session_token = "def-sess"
@@ -683,12 +818,19 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = "def-sess"
                 instance.refresh_token = "def-ref"
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
                 instance.get_charge_history.return_value = []
 
                 code2 = cli.main(["sessions"])
 
             self.assertEqual(code2, 0)
-            mock_cls.assert_called_once_with(session_token="def-sess", refresh_token="def-ref")
+            mock_cls.assert_called_once_with(
+                session_token="def-sess",
+                refresh_token="def-ref",
+                anon_session_token=None,
+                anon_refresh_token=None,
+            )
             instance.login.assert_not_called()
 
     def test_cli_login_subcommand_interactive(self) -> None:
@@ -708,7 +850,17 @@ class TestCli(unittest.TestCase):
             from pyreadyhome.models import SessionTokens
 
             instance = mock_cls.return_value.__enter__.return_value
-            instance.login.return_value = SessionTokens("login-sess", "login-ref")
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = None
+            instance.anon_refresh_token = None
+
+            def fake_login(username: str, password: str) -> Any:
+                instance.session_token = "login-sess"
+                instance.refresh_token = "login-ref"
+                return SessionTokens("login-sess", "login-ref")
+
+            instance.login.side_effect = fake_login
 
             code = cli.main(["login"])
 
@@ -747,7 +899,17 @@ class TestCli(unittest.TestCase):
             )
 
             instance = mock_cls.return_value.__enter__.return_value
-            instance.login.return_value = SessionTokens("fresh-sess", "fresh-ref")
+            instance.session_token = "old-sess"
+            instance.refresh_token = "old-ref"
+            instance.anon_session_token = None
+            instance.anon_refresh_token = None
+
+            def fake_login(username: str, password: str) -> Any:
+                instance.session_token = "fresh-sess"
+                instance.refresh_token = "fresh-ref"
+                return SessionTokens("fresh-sess", "fresh-ref")
+
+            instance.login.side_effect = fake_login
 
             code = cli.main(["login", "--username", "u@example.com"])
 
@@ -775,7 +937,17 @@ class TestCli(unittest.TestCase):
             from pyreadyhome.models import SessionTokens
 
             instance = mock_cls.return_value.__enter__.return_value
-            instance.login.return_value = SessionTokens("secret-sess", "secret-ref")
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = None
+            instance.anon_refresh_token = None
+
+            def fake_login(username: str, password: str) -> Any:
+                instance.session_token = "secret-sess"
+                instance.refresh_token = "secret-ref"
+                return SessionTokens("secret-sess", "secret-ref")
+
+            instance.login.side_effect = fake_login
 
             code = cli.main(
                 ["--json", "login", "--username", "u@example.com", "--password", "pw"]
@@ -851,6 +1023,8 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = "sess"
                 instance.refresh_token = "ref"
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
                 instance.get_charge_history.return_value = [sample_log]
 
                 code_default = cli.main(["sessions"])
@@ -887,7 +1061,7 @@ class TestCli(unittest.TestCase):
             self.assertNotIn("ignoreMarketingConfiguration: false", query_str)
 
         mock_session = MagicMock()
-        client = ReadyHomeClient(session=mock_session, session_token="sess")
+        client = ReadyHomeClient(session=mock_session, anon_session_token="anon-sess")
         mock_session.post.side_effect = [
             _mock_response(200, {"data": {"connector": {"id": "conn-1"}}}),
             _mock_response(200, {"data": {"connectorByEvseId": {"id": "conn-1"}}}),
@@ -900,6 +1074,97 @@ class TestCli(unittest.TestCase):
 
         for call in mock_session.post.call_args_list:
             self.assertIn("ignoreMarketingConfiguration: true", call.kwargs["json"]["query"])
+
+    def test_cli_login_anonymous_preserves_user_tokens_side_by_side(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "READYHOME_TOKEN_FILE"}
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch.dict(os.environ, env, clear=True),
+        ):
+            default_path = Path(tmpdir) / ".readyhome.json"
+            default_path.write_text(
+                json.dumps({"session_token": "user-sess", "refresh_token": "user-ref"}),
+                encoding="utf-8",
+            )
+
+            with patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls:
+                from pyreadyhome.models import SessionTokens
+
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = "user-sess"
+                instance.refresh_token = "user-ref"
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
+
+                def fake_login_anon() -> Any:
+                    instance.anon_session_token = "anon-sess"
+                    instance.anon_refresh_token = "anon-ref"
+                    return SessionTokens("anon-sess", "anon-ref")
+
+                instance.login_anonymous.side_effect = fake_login_anon
+
+                code = cli.main(["login", "--anonymous"])
+
+            self.assertEqual(code, 0)
+            instance.login_anonymous.assert_called_once_with()
+            instance.login.assert_not_called()
+            self.assertEqual(stat.S_IMODE(os.stat(default_path).st_mode), 0o600)
+            self.assertEqual(
+                json.loads(default_path.read_text(encoding="utf-8")),
+                {
+                    "session_token": "user-sess",
+                    "refresh_token": "user-ref",
+                    "anon_session_token": "anon-sess",
+                    "anon_refresh_token": "anon-ref",
+                },
+            )
+
+    def test_cli_connector_uses_anon_only_without_user_auth(self) -> None:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("READYHOME_USERNAME", "READYHOME_PASSWORD", "READYHOME_TOKEN_FILE")
+        }
+        stdout = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch.dict(os.environ, env, clear=True),
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+            contextlib.redirect_stdout(stdout),
+        ):
+            from pyreadyhome.models import Connector
+
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = None
+            instance.anon_refresh_token = None
+
+            def fake_get_connector(connector_id: str) -> Any:
+                instance.anon_session_token = "auto-anon-sess"
+                instance.anon_refresh_token = "auto-anon-ref"
+                return Connector(id=connector_id, status="Available")
+
+            instance.get_connector.side_effect = fake_get_connector
+
+            code = cli.main(["connector", "--connector-id", "conn-1"])
+
+            default_path = Path(tmpdir) / ".readyhome.json"
+            self.assertEqual(code, 0)
+            instance.login.assert_not_called()
+            instance.get_connector.assert_called_once_with("conn-1")
+            self.assertIn("Connector: conn-1 (id=conn-1)", stdout.getvalue())
+            self.assertIn("Status:    Available", stdout.getvalue())
+            self.assertTrue(default_path.exists())
+            self.assertEqual(
+                json.loads(default_path.read_text(encoding="utf-8")),
+                {
+                    "anon_session_token": "auto-anon-sess",
+                    "anon_refresh_token": "auto-anon-ref",
+                },
+            )
 
 
 if __name__ == "__main__":

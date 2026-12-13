@@ -37,15 +37,17 @@ uv run readyhome --help
 
 ## Authentication & Token Caching
 
-Log in once and save your tokens to `./.readyhome.json` (the default token file, written with `0600` permissions and gitignored):
+Log in once and save your tokens to `./.readyhome.json` (the default token file, written with `0600` permissions and gitignored). User tokens (`session_token`, `refresh_token`) and anonymous tokens (`anon_session_token`, `anon_refresh_token`) are stored side by side:
 
 ```bash
 uv run readyhome login
 # or pass username directly (prompts for password without echoing):
 uv run readyhome login --username you@example.com
+# or acquire only an anonymous session (no user account needed, sufficient for `connector`):
+uv run readyhome login --anonymous
 ```
 
-Once `./.readyhome.json` exists, subsequent commands reuse it automatically—no `--username`, `--password`, or `--token-file` needed. Whenever the client refreshes an expired session token on HTTP `401`, it updates the token file automatically.
+Once `./.readyhome.json` exists, subsequent commands reuse the appropriate token pair automatically—no `--username`, `--password`, or `--token-file` needed. Whenever the client acquires or refreshes either token pair, it updates the token file automatically without overwriting the other pair.
 
 You can also:
 - Override the token file path with `--token-file PATH` or `READYHOME_TOKEN_FILE`.
@@ -79,9 +81,21 @@ uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-f
 
 ```bash
 uv run readyhome login
+uv run readyhome login --anonymous
 ```
 
-### Check charger & active session status
+### Check connector details (anonymous auth only)
+
+Reads connector status/metadata using an anonymous session (auto-acquired if needed; does not require user login):
+
+```bash
+uv run readyhome connector --connector-id "CONNECTOR_ID"
+uv run readyhome connector --evse-id "CH*WWZ*E123456"
+```
+
+### Check charger & active session status (user auth)
+
+Combines anonymous connector lookup with your active session status (requires user login):
 
 ```bash
 uv run readyhome status --evse-id "CH*WWZ*E123456"
@@ -146,10 +160,14 @@ uv run readyhome stop --all
 from pyreadyhome import ReadyHomeClient
 
 with ReadyHomeClient() as client:
-    # 1. Authenticate (or pass session_token=... and refresh_token=... directly)
+    # Anonymous-only calls auto-acquire an anonymous (ANYM) session (or call client.login_anonymous() explicitly):
+    connector = client.get_connector("CONNECTOR_ID")
+    print(connector.status)
+
+    # 1. Authenticate user (or pass session_token/refresh_token and anon_session_token/anon_refresh_token)
     tokens = client.login("you@example.com", "your-password")
 
-    # 2. Check status of a known charger by EVSE-ID (or scanned QR code URL)
+    # 2. Check status of a known charger by EVSE-ID (uses anon for connector, user auth for active session)
     status = client.get_charger_status(evse_id="CH*WWZ*E123456")
     print(status.connector_status, status.is_charging, status.energy_consumption)
 

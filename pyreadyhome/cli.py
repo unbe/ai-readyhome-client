@@ -13,7 +13,7 @@ from typing import Any, Sequence
 
 from .client import ReadyHomeClient
 from .exceptions import ReadyHomeError
-from .models import ChargeLog, SessionTokens
+from .models import ChargeLog, Connector
 
 DEFAULT_TOKEN_FILE = Path(".readyhome.json")
 
@@ -26,31 +26,40 @@ def _serialize(obj: Any) -> Any:
     return obj
 
 
-def _load_tokens(token_file: Path | None) -> tuple[str | None, str | None]:
+def _load_tokens(
+    token_file: Path | None,
+) -> tuple[str | None, str | None, str | None, str | None]:
     if not token_file or not token_file.exists():
-        return None, None
+        return None, None, None, None
     data = json.loads(token_file.read_text(encoding="utf-8"))
-    return data.get("session_token"), data.get("refresh_token")
+    return (
+        data.get("session_token"),
+        data.get("refresh_token"),
+        data.get("anon_session_token"),
+        data.get("anon_refresh_token"),
+    )
 
 
-def _save_tokens(token_file: Path | None, tokens: SessionTokens | tuple[str | None, str | None]) -> None:
+def _save_tokens(token_file: Path | None, client: ReadyHomeClient) -> None:
     if not token_file:
         return
-    if isinstance(tokens, SessionTokens):
-        session_token, refresh_token = tokens.session_token, tokens.refresh_token
-    else:
-        session_token, refresh_token = tokens
-    if not session_token or not refresh_token:
+    payload: dict[str, str] = {}
+    if client.session_token:
+        payload["session_token"] = client.session_token
+    if client.refresh_token:
+        payload["refresh_token"] = client.refresh_token
+    if client.anon_session_token:
+        payload["anon_session_token"] = client.anon_session_token
+    if client.anon_refresh_token:
+        payload["anon_refresh_token"] = client.anon_refresh_token
+    if not payload:
         return
 
     token_file.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(
-            {"session_token": session_token, "refresh_token": refresh_token},
-            handle,
-            indent=2,
-        )
+        json.dump(payload, handle, indent=2)
         handle.write("\n")
 
 
@@ -112,6 +121,19 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Prompt for account password on the terminal without echoing",
     )
+    login_p.add_argument(
+        "--anonymous",
+        action="store_true",
+        help="Acquire and save an anonymous (ANYM) session without user credentials",
+    )
+
+    connector_p = subparsers.add_parser(
+        "connector",
+        help="Show connector details and status (anonymous auth only)",
+    )
+    connector_grp = connector_p.add_mutually_exclusive_group(required=True)
+    connector_grp.add_argument("--connector-id", help="Internal connector ID")
+    connector_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
 
     status_p = subparsers.add_parser("status", help="Show connector and active session status")
     status_grp = status_p.add_mutually_exclusive_group(required=True)
@@ -203,8 +225,8 @@ def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> 
         password = args.password
 
     if args.username and password:
-        tokens = client.login(args.username, password)
-        _save_tokens(args.token_file, tokens)
+        client.login(args.username, password)
+        _save_tokens(args.token_file, client)
         return
     raise ReadyHomeError(
         "Authentication required: run `readyhome login`, provide --username/--password "
@@ -256,6 +278,13 @@ def _print_result(result: Any, *, as_json: bool) -> None:
             print("Session:   none")
         return
 
+    if isinstance(result, Connector):
+        print(f"Connector: {result.evse_id or result.id} (id={result.id})")
+        print(f"Status:    {result.status}")
+        if result.cp:
+            print(f"Station:   {result.cp.public_name or result.cp.label or result.cp.id}")
+        return
+
     if isinstance(result, ChargeLog):
         print(_format_charge_log(result))
         return
@@ -280,16 +309,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        session_token, refresh_token = _load_tokens(args.token_file)
+        session_token, refresh_token, anon_session_token, anon_refresh_token = _load_tokens(
+            args.token_file
+        )
         with ReadyHomeClient(
             session_token=session_token,
             refresh_token=refresh_token,
+            anon_session_token=anon_session_token,
+            anon_refresh_token=anon_refresh_token,
         ) as client:
             if args.command == "login":
+                if args.anonymous:
+                    client.login_anonymous()
+                    _save_tokens(args.token_file, client)
+                    if args.as_json:
+                        print(
+                            json.dumps(
+                                {
+                                    "authenticated": True,
+                                    "anonymous": True,
+                                    "token_file": str(args.token_file),
+                                },
+                                indent=2,
+                            )
+                        )
+                    else:
+                        print(f"Logged in anonymously; tokens saved to {args.token_file}")
+                    return 0
+
                 username = args.username or _prompt_username()
                 password = _prompt_password() if (args.ask_password or not args.password) else args.password
-                tokens = client.login(username, password)
-                _save_tokens(args.token_file, tokens)
+                client.login(username, password)
+                _save_tokens(args.token_file, client)
                 if args.as_json:
                     print(
                         json.dumps(
@@ -301,52 +352,69 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"Logged in; tokens saved to {args.token_file}")
                 return 0
 
-            _ensure_authenticated(client, args)
-
-            if args.command == "status":
-                result: Any = client.get_charger_status(
-                    connector_id=args.connector_id,
-                    evse_id=args.evse_id,
-                )
-            elif args.command == "sessions":
-                result = client.get_charge_history(
-                    limit=args.limit,
-                    offset=args.offset,
-                    status=None if args.status == "all" else args.status,
-                )
-            elif args.command == "cards":
+            if args.command == "connector":
                 if args.connector_id:
-                    result = client.get_available_cards(args.connector_id)
-                elif args.evse_id:
-                    connector = client.get_connector_by_evse_id(args.evse_id)
-                    result = client.get_available_cards(connector.id)
+                    result: Any = client.get_connector(args.connector_id)
                 else:
-                    result = client.get_cards()
-            elif args.command == "start":
-                result = client.start_charging(
-                    connector_id=args.connector_id,
-                    evse_id=args.evse_id,
-                    tag_id=args.tag_id,
-                    wait=not args.no_wait,
-                    poll_interval=args.poll_interval,
-                    timeout=args.timeout,
-                )
-            elif args.command == "stop":
-                if args.charge_log_id:
-                    result = client.stop_charging(args.charge_log_id)
-                elif args.all:
-                    result = client.stop_charger()
-                else:
-                    result = client.stop_charger(
+                    result = client.get_connector_by_evse_id(args.evse_id)
+            else:
+                _ensure_authenticated(client, args)
+
+                if args.command == "status":
+                    result = client.get_charger_status(
                         connector_id=args.connector_id,
                         evse_id=args.evse_id,
                     )
-            else:
-                parser.error(f"Unknown command: {args.command}")
-                return 2
+                elif args.command == "sessions":
+                    result = client.get_charge_history(
+                        limit=args.limit,
+                        offset=args.offset,
+                        status=None if args.status == "all" else args.status,
+                    )
+                elif args.command == "cards":
+                    if args.connector_id:
+                        result = client.get_available_cards(args.connector_id)
+                    elif args.evse_id:
+                        connector = client.get_connector_by_evse_id(args.evse_id)
+                        result = client.get_available_cards(connector.id)
+                    else:
+                        result = client.get_cards()
+                elif args.command == "start":
+                    result = client.start_charging(
+                        connector_id=args.connector_id,
+                        evse_id=args.evse_id,
+                        tag_id=args.tag_id,
+                        wait=not args.no_wait,
+                        poll_interval=args.poll_interval,
+                        timeout=args.timeout,
+                    )
+                elif args.command == "stop":
+                    if args.charge_log_id:
+                        result = client.stop_charging(args.charge_log_id)
+                    elif args.all:
+                        result = client.stop_charger()
+                    else:
+                        result = client.stop_charger(
+                            connector_id=args.connector_id,
+                            evse_id=args.evse_id,
+                        )
+                else:
+                    parser.error(f"Unknown command: {args.command}")
+                    return 2
 
-            if (client.session_token, client.refresh_token) != (session_token, refresh_token):
-                _save_tokens(args.token_file, (client.session_token, client.refresh_token))
+            current_tokens = (
+                client.session_token,
+                client.refresh_token,
+                client.anon_session_token,
+                client.anon_refresh_token,
+            )
+            if current_tokens != (
+                session_token,
+                refresh_token,
+                anon_session_token,
+                anon_refresh_token,
+            ):
+                _save_tokens(args.token_file, client)
 
             _print_result(result, as_json=args.as_json)
             return 0
