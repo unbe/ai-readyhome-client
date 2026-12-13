@@ -3,8 +3,9 @@
   "name": "WWZ readyhome+",
   "codeowners": ["@unbe"],
   "config_flow": true,
-  "documentation": "https://github.com/unbe/pyreadyhome",
+  "documentation": "https://github.com/unbe/ai-readyhome-client",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/unbe/ai-readyhome-client/issues",
   "requirements": ["pyreadyhome>=0.2.0"],
-  "version": "0.2.4"
+  "version": "0.2.5"
 }

@@ -222,6 +222,13 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         self.assertEqual(manifest["domain"], DOMAIN)
         self.assertTrue(manifest["config_flow"])
         self.assertEqual(manifest["iot_class"], "cloud_polling")
+        self.assertEqual(manifest["documentation"], "https://github.com/unbe/ai-readyhome-client")
+
+        hacs_path = Path(__file__).resolve().parent.parent / "hacs.json"
+        hacs = json.loads(hacs_path.read_text(encoding="utf-8"))
+        self.assertEqual(hacs["name"], manifest["name"])
+        self.assertFalse(hacs["content_in_root"])
+        self.assertTrue(hacs["render_readme"])
         self.assertEqual(PLATFORMS, ["sensor"])
         self.assertEqual(DEFAULT_SCAN_INTERVAL, 120)
         self.assertEqual(MIN_SCAN_INTERVAL, 10)
