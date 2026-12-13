@@ -109,6 +109,7 @@ Queries `cpsPagedLocationBased` with `ignoreMarketingConfiguration=true` (includ
 
 ```bash
 uv run readyhome map --lat 47.1662 --lon 8.5155 --radius 5000 --hidden-only -o chargers.kml
+uv run readyhome map --lat 47.1662 --lon 8.5155 --public-only --format text
 uv run readyhome map --lat 47.1662 --lon 8.5155 --all-pages --format text
 ```
 

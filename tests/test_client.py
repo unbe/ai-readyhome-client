@@ -1818,6 +1818,38 @@ class TestCli(unittest.TestCase):
             self.assertEqual(parsed[0]["id"], "cp-1")
             self.assertEqual(parsed[0]["latitude"], 47.1661)
 
+            pub_out = io.StringIO()
+            with (
+                contextlib.chdir(tmpdir),
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(pub_out),
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = None
+                instance.refresh_token = None
+                instance.anon_session_token = "anon-sess"
+                instance.anon_refresh_token = "anon-ref"
+                instance.get_charging_points.return_value = []
+                code_pub = cli.main(
+                    ["map", "--lat", "47.1662", "--lon", "8.5155", "--public-only", "--format", "text"]
+                )
+            self.assertEqual(code_pub, 0)
+            instance.get_charging_points.assert_called_once_with(
+                47.1662,
+                8.5155,
+                5000.0,
+                limit=200,
+                offset=0,
+                ignore_marketing_configuration=False,
+                hidden_only=False,
+                fetch_all=False,
+            )
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx_err:
+                cli.main(["map", "--lat", "47.1662", "--lon", "8.5155", "--hidden-only", "--public-only"])
+            self.assertEqual(ctx_err.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

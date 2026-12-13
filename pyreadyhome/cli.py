@@ -590,7 +590,8 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
         help="Export nearby charge points as KML/text (anon auth)",
         description=(
             "Query charging points around a location using ignoreMarketingConfiguration=true "
-            "(including hidden INTERNAL chargers) and export KML for Google My Maps, text, "
+            "by default (both hidden INTERNAL and public chargers), or pass --public-only "
+            "for ignoreMarketingConfiguration=false. Exports KML for Google My Maps, text, "
             "or JSON (--json). Uses anonymous auth only."
         ),
     )
@@ -622,10 +623,16 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
         action="store_true",
         help="Fetch all pages instead of a single page",
     )
-    map_p.add_argument(
+    map_filter_grp = map_p.add_mutually_exclusive_group()
+    map_filter_grp.add_argument(
         "--hidden-only",
         action="store_true",
         help="Only include INTERNAL chargers hidden by the app",
+    )
+    map_filter_grp.add_argument(
+        "--public-only",
+        action="store_true",
+        help="Pass ignoreMarketingConfiguration=false (matches official app map)",
     )
     map_p.add_argument(
         "--format",
@@ -926,7 +933,7 @@ def _execute_command(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                     args.radius,
                     limit=args.limit,
                     offset=args.offset,
-                    ignore_marketing_configuration=True,
+                    ignore_marketing_configuration=not args.public_only,
                     hidden_only=args.hidden_only,
                     fetch_all=args.all_pages,
                 )
