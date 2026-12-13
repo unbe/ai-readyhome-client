@@ -676,17 +676,40 @@ class TestCli(unittest.TestCase):
         self.assertEqual(stdout.getvalue().strip(), f"readyhome {pyreadyhome.__version__}")
 
     def test_cli_help(self) -> None:
-        expected_commands = ["login", "connector", "status", "sessions", "cards", "start", "stop"]
-        stdout = io.StringIO()
-        with (
-            patch.dict(os.environ, {"COLUMNS": "80"}),
-            contextlib.redirect_stdout(stdout),
-            self.assertRaises(SystemExit) as ctx,
-        ):
-            cli.main(["--help"])
-        self.assertEqual(ctx.exception.code, 0)
+        expected_commands = [
+            "login",
+            "connector",
+            "status",
+            "sessions",
+            "cards",
+            "start",
+            "stop",
+            "help",
+        ]
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE")
+        }
+        clean_env["COLUMNS"] = "80"
 
-        help_text = stdout.getvalue()
+        def run_root(argv: list[str], *, raises_exit: bool) -> str:
+            out = io.StringIO()
+            with patch.dict(os.environ, clean_env, clear=True), contextlib.redirect_stdout(out):
+                if raises_exit:
+                    with self.assertRaises(SystemExit) as ctx:
+                        cli.main(argv)
+                    self.assertEqual(ctx.exception.code, 0)
+                else:
+                    self.assertEqual(cli.main(argv), 0)
+            return out.getvalue()
+
+        help_text = run_root(["--help"], raises_exit=True)
+        self.assertEqual(run_root(["-h"], raises_exit=True), help_text)
+        self.assertEqual(run_root(["help"], raises_exit=False), help_text)
+        self.assertEqual(run_root([], raises_exit=False), help_text)
+        self.assertNotIn("\033[", help_text)
+
         self.assertIn("commands:", help_text)
         self.assertIn("examples:", help_text)
 
@@ -702,17 +725,72 @@ class TestCli(unittest.TestCase):
             self.assertTrue(line.split(None, 1)[1].strip(), f"Empty description for {cmd}: {line!r}")
 
         for cmd in expected_commands:
-            sub_out = io.StringIO()
+            sub_help = io.StringIO()
             with (
-                patch.dict(os.environ, {"COLUMNS": "80"}),
-                contextlib.redirect_stdout(sub_out),
+                patch.dict(os.environ, clean_env, clear=True),
+                contextlib.redirect_stdout(sub_help),
                 self.assertRaises(SystemExit) as sub_ctx,
             ):
                 cli.main([cmd, "--help"])
             self.assertEqual(sub_ctx.exception.code, 0)
-            sub_text = sub_out.getvalue()
+
+            sub_short = io.StringIO()
+            with (
+                patch.dict(os.environ, clean_env, clear=True),
+                contextlib.redirect_stdout(sub_short),
+                self.assertRaises(SystemExit) as short_ctx,
+            ):
+                cli.main([cmd, "-h"])
+            self.assertEqual(short_ctx.exception.code, 0)
+
+            sub_cmd = io.StringIO()
+            with patch.dict(os.environ, clean_env, clear=True), contextlib.redirect_stdout(sub_cmd):
+                self.assertEqual(cli.main(["help", cmd]), 0)
+
+            sub_text = sub_help.getvalue()
+            self.assertEqual(sub_short.getvalue(), sub_text)
+            self.assertEqual(sub_cmd.getvalue(), sub_text)
             before_options = sub_text.split("options:", 1)[0]
             self.assertGreater(len(before_options.strip().splitlines()), 2)
+
+    def test_cli_help_colors_respect_force_and_no_color(self) -> None:
+        import re
+
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE")
+        }
+        base_env["COLUMNS"] = "80"
+
+        plain_root = io.StringIO()
+        with patch.dict(os.environ, base_env, clear=True), contextlib.redirect_stdout(plain_root):
+            self.assertEqual(cli.main(["help"]), 0)
+        self.assertNotIn("\033[", plain_root.getvalue())
+
+        plain_start = io.StringIO()
+        with patch.dict(os.environ, base_env, clear=True), contextlib.redirect_stdout(plain_start):
+            self.assertEqual(cli.main(["help", "start"]), 0)
+        self.assertNotIn("\033[", plain_start.getvalue())
+
+        forced_env = {**base_env, "FORCE_COLOR": "1"}
+        colored_root = io.StringIO()
+        with patch.dict(os.environ, forced_env, clear=True), contextlib.redirect_stdout(colored_root):
+            self.assertEqual(cli.main(["help"]), 0)
+        self.assertIn("\033[", colored_root.getvalue())
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", colored_root.getvalue()), plain_root.getvalue())
+
+        colored_start = io.StringIO()
+        with patch.dict(os.environ, forced_env, clear=True), contextlib.redirect_stdout(colored_start):
+            self.assertEqual(cli.main(["help", "start"]), 0)
+        self.assertIn("\033[", colored_start.getvalue())
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", colored_start.getvalue()), plain_start.getvalue())
+
+        no_color_env = {**forced_env, "NO_COLOR": "1"}
+        uncolored = io.StringIO()
+        with patch.dict(os.environ, no_color_env, clear=True), contextlib.redirect_stdout(uncolored):
+            self.assertEqual(cli.main([]), 0)
+        self.assertEqual(uncolored.getvalue(), plain_root.getvalue())
 
     def test_cli_login_token_file_permissions_and_status_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

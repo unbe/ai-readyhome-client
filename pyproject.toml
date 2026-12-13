@@ -25,3 +25,6 @@ path = "pyreadyhome/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pyreadyhome"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "pyreadyhome/_version.py" }]

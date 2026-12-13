@@ -8,6 +8,7 @@ import getpass
 import json
 import logging
 import os
+import re
 import sys
 from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
@@ -67,9 +68,256 @@ def _save_tokens(token_file: Path | None, client: ReadyHomeClient) -> None:
         handle.write("\n")
 
 
-def _build_parser() -> argparse.ArgumentParser:
+_ANSI_RESET = "\033[0m"
+_ANSI_BOLD = "\033[1m"
+_ANSI_DIM = "\033[2m"
+_ANSI_GREEN = "\033[32m"
+_ANSI_BOLD_GREEN = "\033[1;32m"
+_ANSI_YELLOW = "\033[33m"
+_ANSI_BOLD_YELLOW = "\033[1;33m"
+_ANSI_MAGENTA = "\033[35m"
+_ANSI_CYAN = "\033[36m"
+_ANSI_BOLD_CYAN = "\033[1;36m"
+
+_METAVAR_PATTERN = re.compile(
+    r"(<command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|ID|N)\b)"
+)
+_FLAG_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-])")
+_USAGE_TOKEN_PATTERN = re.compile(
+    r"(?P<hdr>^usage:)"
+    r"|(?P<prog>(?<=usage:\s)readyhome(?:\s+(?:login|connector|status|sessions|cards|start|stop|help))?)"
+    r"|(?P<flag>(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-]))"
+    r"|(?P<metavar><command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|ID|N)\b)"
+)
+
+
+def _should_use_color(stream: Any = None) -> bool:
+    """Return True when ANSI colors should be written to `stream`."""
+    target = sys.stdout if stream is None else stream
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR") not in (None, "", "0") or os.environ.get(
+        "CLICOLOR_FORCE"
+    ) not in (None, "", "0"):
+        return True
+    if os.environ.get("TERM") == "dumb":
+        return False
+    isatty = getattr(target, "isatty", None)
+    return bool(isatty()) if callable(isatty) else False
+
+
+def _colorize_opt_lhs(lhs: str) -> str:
+    pattern = re.compile(f"(?P<flag>{_FLAG_PATTERN.pattern})|(?P<meta>{_METAVAR_PATTERN.pattern})")
+
+    def repl(match: re.Match[str]) -> str:
+        if match.group("flag"):
+            return f"{_ANSI_BOLD_GREEN}{match.group('flag')}{_ANSI_RESET}"
+        return f"{_ANSI_YELLOW}{match.group('meta')}{_ANSI_RESET}"
+
+    return pattern.sub(repl, lhs)
+
+
+def _colorize_opt_rhs(rhs: str) -> str:
+    return re.sub(
+        r"(\([^)]*(?:default:|same as)[^)]*\))",
+        rf"{_ANSI_DIM}\1{_ANSI_RESET}",
+        rhs,
+    )
+
+
+def _colorize_usage_line(line: str) -> str:
+    def repl(match: re.Match[str]) -> str:
+        if match.group("hdr"):
+            return f"{_ANSI_BOLD_YELLOW}{match.group('hdr')}{_ANSI_RESET}"
+        if match.group("prog"):
+            return f"{_ANSI_BOLD_CYAN}{match.group('prog')}{_ANSI_RESET}"
+        if match.group("flag"):
+            return f"{_ANSI_GREEN}{match.group('flag')}{_ANSI_RESET}"
+        return f"{_ANSI_YELLOW}{match.group('metavar')}{_ANSI_RESET}"
+
+    return _USAGE_TOKEN_PATTERN.sub(repl, line)
+
+
+def _colorize_description_line(line: str, *, is_first: bool) -> str:
+    if is_first:
+        return f"{_ANSI_BOLD}{line}{_ANSI_RESET}"
+    pattern = re.compile(r"(?P<flag>(?<![A-Za-z0-9_-])--[a-z0-9-]+(?![A-Za-z0-9_-]))|(?P<meta><command>)")
+
+    def repl(match: re.Match[str]) -> str:
+        if match.group("flag"):
+            return f"{_ANSI_GREEN}{match.group('flag')}{_ANSI_RESET}"
+        return f"{_ANSI_YELLOW}{match.group('meta')}{_ANSI_RESET}"
+
+    return pattern.sub(repl, line)
+
+
+def _colorize_help(text: str) -> str:
+    """Apply theme-safe ANSI colors to formatted argparse help text."""
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    section = "usage"
+    seen_desc_line = False
+
+    for raw_line in lines:
+        ending = "\n" if raw_line.endswith("\n") else ""
+        line = raw_line[:-1] if ending else raw_line
+
+        if not line:
+            if section == "usage":
+                section = "description"
+            out.append(raw_line)
+            continue
+
+        if section == "usage":
+            out.append(_colorize_usage_line(line) + ending)
+            continue
+
+        if line in ("positional arguments:", "options:", "commands:", "examples:"):
+            section = line[:-1]
+            out.append(f"{_ANSI_BOLD_YELLOW}{line}{_ANSI_RESET}{ending}")
+            continue
+
+        if section == "description":
+            out.append(_colorize_description_line(line, is_first=not seen_desc_line) + ending)
+            seen_desc_line = True
+            continue
+
+        if section in ("options", "positional arguments"):
+            match = re.match(r"^(  \S(?:.*?))(\s{2,}(.*))?$", line)
+            if match:
+                lhs = _colorize_opt_lhs(match.group(1))
+                gap_and_rhs = match.group(2) or ""
+                if gap_and_rhs:
+                    rhs = _colorize_opt_rhs(gap_and_rhs)
+                    out.append(f"{lhs}{rhs}{ending}")
+                else:
+                    out.append(f"{lhs}{ending}")
+            elif line.startswith("    "):
+                out.append(_colorize_opt_rhs(line) + ending)
+            else:
+                out.append(raw_line)
+            continue
+
+        if section == "commands":
+            meta_match = re.match(r"^(\s+)(<command>)$", line)
+            if meta_match:
+                out.append(f"{meta_match.group(1)}{_ANSI_DIM}{meta_match.group(2)}{_ANSI_RESET}{ending}")
+                continue
+            cmd_match = re.match(r"^(    )([a-z]+)(\s+)(.*)$", line)
+            if cmd_match:
+                desc = cmd_match.group(4)
+                desc = re.sub(r"\(anon auth\)", f"{_ANSI_CYAN}(anon auth){_ANSI_RESET}", desc)
+                desc = re.sub(r"\(user auth\)", f"{_ANSI_MAGENTA}(user auth){_ANSI_RESET}", desc)
+                desc = re.sub(
+                    r"(?<![A-Za-z0-9_-])--anonymous(?![A-Za-z0-9_-])",
+                    f"{_ANSI_GREEN}--anonymous{_ANSI_RESET}",
+                    desc,
+                )
+                out.append(
+                    f"{cmd_match.group(1)}{_ANSI_BOLD_CYAN}{cmd_match.group(2)}{_ANSI_RESET}"
+                    f"{cmd_match.group(3)}{desc}{ending}"
+                )
+                continue
+            out.append(raw_line)
+            continue
+
+        if section == "examples":
+            if line.startswith("  readyhome"):
+                ex_pattern = re.compile(
+                    r"(?P<prog>(?<=^  )readyhome)"
+                    r"|(?P<cmd>(?<=^  readyhome\s)(?:login|connector|status|sessions|cards|start|stop|help)\b)"
+                    r"|(?P<flag>(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-]))"
+                    r'|(?P<q>"[^"]*")'
+                )
+
+                def ex_repl(m: re.Match[str]) -> str:
+                    if m.group("prog"):
+                        return f"{_ANSI_BOLD_CYAN}{m.group('prog')}{_ANSI_RESET}"
+                    if m.group("cmd"):
+                        return f"{_ANSI_CYAN}{m.group('cmd')}{_ANSI_RESET}"
+                    if m.group("flag"):
+                        return f"{_ANSI_GREEN}{m.group('flag')}{_ANSI_RESET}"
+                    return f"{_ANSI_YELLOW}{m.group('q')}{_ANSI_RESET}"
+
+                out.append(ex_pattern.sub(ex_repl, line) + ending)
+                continue
+            parts = re.split(r"('[^']+')", line)
+            styled = "".join(
+                f"{_ANSI_CYAN}{part}{_ANSI_RESET}"
+                if part.startswith("'") and part.endswith("'")
+                else (f"{_ANSI_DIM}{part}{_ANSI_RESET}" if part else "")
+                for part in parts
+            )
+            out.append(styled + ending)
+            continue
+
+        out.append(raw_line)
+
+    return "".join(out)
+
+
+def _run_help_command(
+    root_parser: argparse.ArgumentParser,
+    subparsers_map: dict[str, argparse.ArgumentParser],
+    command_name: str | None = None,
+) -> int:
+    """Print help for the root CLI or a specific subcommand and return exit code."""
+    if command_name is None:
+        target = root_parser
+    elif command_name in subparsers_map:
+        target = subparsers_map[command_name]
+    else:
+        print(f"Error: Unknown command for help: {command_name}", file=sys.stderr)
+        return 2
+
+    text = target.format_help()
+    if _should_use_color(sys.stdout):
+        text = _colorize_help(text)
+    sys.stdout.write(text)
+    return 0
+
+
+class _HelpCommandAction(argparse.Action):
+    """Argparse action routing `-h` / `--help` directly to `_run_help_command`."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str = argparse.SUPPRESS,
+        default: str = argparse.SUPPRESS,
+        *,
+        root_parser: argparse.ArgumentParser,
+        subparsers_map: dict[str, argparse.ArgumentParser],
+        command_name: str | None = None,
+        help: str | None = None,
+    ) -> None:
+        self._root_parser = root_parser
+        self._subparsers_map = subparsers_map
+        self._command_name = command_name
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help=help,
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        code = _run_help_command(self._root_parser, self._subparsers_map, self._command_name)
+        parser.exit(code)
+
+
+def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
+    subparsers_map: dict[str, argparse.ArgumentParser] = {}
     parser = argparse.ArgumentParser(
         prog="readyhome",
+        add_help=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "CLI client for WWZ readyhome+ (be.ENERGISED) EV chargers.\n\n"
@@ -85,8 +333,17 @@ def _build_parser() -> argparse.ArgumentParser:
             "  readyhome sessions --status started\n"
             '  readyhome start --evse-id "CH*WWZ*E123456"\n'
             "  readyhome stop --all\n\n"
-            "Run 'readyhome <command> --help' for details on a specific command."
+            "Run 'readyhome help <command>' (or 'readyhome <command> -h') for command details."
         ),
+    )
+    parser.add_argument(
+        "-h",
+        "--help",
+        action=_HelpCommandAction,
+        root_parser=parser,
+        subparsers_map=subparsers_map,
+        command_name=None,
+        help="Show help message and exit (same as 'help')",
     )
     parser.add_argument(
         "--username",
@@ -135,12 +392,26 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(
         dest="command",
-        required=True,
+        required=False,
         title="commands",
         metavar="<command>",
     )
 
-    login_p = subparsers.add_parser(
+    def add_subcommand(name: str, **kwargs: Any) -> argparse.ArgumentParser:
+        sub = subparsers.add_parser(name, add_help=False, **kwargs)
+        sub.add_argument(
+            "-h",
+            "--help",
+            action=_HelpCommandAction,
+            root_parser=parser,
+            subparsers_map=subparsers_map,
+            command_name=name,
+            help="Show help for this command and exit",
+        )
+        subparsers_map[name] = sub
+        return sub
+
+    login_p = add_subcommand(
         "login",
         help="Sign in (user or --anonymous) and save session tokens",
         description=(
@@ -173,7 +444,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Acquire and save an anonymous (ANYM) session without user credentials",
     )
 
-    connector_p = subparsers.add_parser(
+    connector_p = add_subcommand(
         "connector",
         help="Inspect connector specs and live status (anon auth)",
         description=(
@@ -190,7 +461,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="EVSE-ID or scanned QR code text/URL",
     )
 
-    subparsers.add_parser(
+    add_subcommand(
         "status",
         help="Show your active charging status (user auth)",
         description=(
@@ -199,7 +470,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    sessions_p = subparsers.add_parser(
+    sessions_p = add_subcommand(
         "sessions",
         help="List active and past charging sessions (user auth)",
         description=(
@@ -228,7 +499,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Pagination offset (default: 0)",
     )
 
-    cards_p = subparsers.add_parser(
+    cards_p = add_subcommand(
         "cards",
         help="List active payment cards and RFID tags (user auth)",
         description=(
@@ -244,7 +515,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Filter cards for an EVSE-ID or QR code",
     )
 
-    start_p = subparsers.add_parser(
+    start_p = add_subcommand(
         "start",
         help="Start charging on a connector or EVSE-ID (user auth)",
         description=(
@@ -282,7 +553,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Polling interval in seconds (default: 2.0s)",
     )
 
-    stop_p = subparsers.add_parser(
+    stop_p = add_subcommand(
         "stop",
         help="Stop active session(s) by ID or charger (user auth)",
         description=(
@@ -304,7 +575,23 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     stop_grp.add_argument("--all", action="store_true", help="Stop all active sessions")
 
-    return parser
+    help_p = add_subcommand(
+        "help",
+        help="Show help for readyhome or a specific command",
+        description=(
+            "Show general CLI help or detailed usage for a specific command. "
+            "Running 'readyhome' with no arguments or '-h' invokes this command."
+        ),
+    )
+    help_p.add_argument(
+        "help_command",
+        nargs="?",
+        metavar="COMMAND",
+        choices=tuple(subparsers_map.keys()) + ("help",),
+        help="Command to show detailed help for",
+    )
+
+    return parser, subparsers_map
 
 
 def _prompt_username() -> str:
@@ -444,13 +731,17 @@ def _verbose_logging(enabled: bool) -> Iterator[None]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the `readyhome` CLI."""
-    parser = _build_parser()
+    parser, subparsers_map = _build_parser()
     args = parser.parse_args(argv)
+    if args.command is None:
+        return _run_help_command(parser, subparsers_map, None)
+    if args.command == "help":
+        return _run_help_command(parser, subparsers_map, args.help_command)
     with _verbose_logging(args.verbose):
-        return _execute_command(args)
+        return _execute_command(args, parser)
 
 
-def _execute_command(args: argparse.Namespace) -> int:
+def _execute_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         session_token, refresh_token, anon_session_token, anon_refresh_token = _load_tokens(
             args.token_file

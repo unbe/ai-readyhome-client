@@ -77,7 +77,7 @@ Global options must come **before** the subcommand (`login` also accepts `--user
 uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-file PATH] [--json] [-v] <command> ...
 ```
 
-Pass `-v` / `--verbose` before the subcommand to log raw HTTP requests and responses to `stderr` (leaving `--json` output on `stdout` clean).
+Pass `-v` / `--verbose` before the subcommand to log raw HTTP requests and responses to `stderr` (leaving `--json` output on `stdout` clean). Running `uv run readyhome` with no arguments, `-h`, or `uv run readyhome help [COMMAND]` displays colored CLI help when writing to a terminal.
 
 ### Log in
 
