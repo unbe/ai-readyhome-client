@@ -37,22 +37,24 @@ uv run readyhome --help
 
 ## Authentication & Token Caching
 
-You can authenticate with CLI flags, environment variables, or an interactive terminal prompt:
+Log in once and save your tokens to `./.readyhome.json` (the default token file, written with `0600` permissions and gitignored):
 
 ```bash
-export READYHOME_USERNAME="you@example.com"
-export READYHOME_PASSWORD="your-password"
+uv run readyhome login
+# or pass username directly (prompts for password without echoing):
+uv run readyhome login --username you@example.com
 ```
 
-To enter the password interactively without echoing it to the terminal or storing it in shell history, pass `--ask-password`:
+Once `./.readyhome.json` exists, subsequent commands reuse it automatically—no `--username`, `--password`, or `--token-file` needed. Whenever the client refreshes an expired session token on HTTP `401`, it updates the token file automatically.
+
+You can also:
+- Override the token file path with `--token-file PATH` or `READYHOME_TOKEN_FILE`.
+- Authenticate non-interactively via `--username`/`--password` or `READYHOME_USERNAME`/`READYHOME_PASSWORD`.
+- Prompt for a password on any command without echoing using `--ask-password`:
 
 ```bash
-uv run readyhome --username you@example.com --ask-password --token-file ~/.readyhome_tokens.json sessions
+uv run readyhome --username you@example.com --ask-password sessions
 ```
-
-Pass `--token-file` (for example `~/.readyhome_tokens.json`) to persist `session_token` and `refresh_token` between runs. The token file is written with `0600` permissions, and whenever the client refreshes an expired session token on HTTP `401`, it updates the token file automatically.
-
-Once tokens are saved in `--token-file`, you do not need to pass `--username`, `--password`, or `--ask-password` on subsequent commands.
 
 ---
 
@@ -67,28 +69,34 @@ You can target a known charger using either:
 
 ## How to Run (CLI)
 
-Global options must come **before** the subcommand:
+Global options must come **before** the subcommand (`login` also accepts `--username`, `--password`, and `--ask-password` after the subcommand):
 
 ```text
 uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-file PATH] [--json] <command> ...
 ```
 
+### Log in
+
+```bash
+uv run readyhome login
+```
+
 ### Check charger & active session status
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json status --evse-id "CH*WWZ*E123456"
+uv run readyhome status --evse-id "CH*WWZ*E123456"
 ```
 
 Add `--json` before the subcommand for machine-readable JSON output:
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json --json status --evse-id "CH*WWZ*E123456"
+uv run readyhome --json status --evse-id "CH*WWZ*E123456"
 ```
 
 ### List active charging sessions
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json sessions
+uv run readyhome sessions
 ```
 
 ### List available payment cards / tags
@@ -96,8 +104,8 @@ uv run readyhome --token-file ~/.readyhome_tokens.json sessions
 List all cards on your account, or filter to cards valid for a specific charger:
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json cards
-uv run readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E123456"
+uv run readyhome cards
+uv run readyhome cards --evse-id "CH*WWZ*E123456"
 ```
 
 ### Start charging
@@ -105,7 +113,7 @@ uv run readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E
 By default, `start` picks your first active non-preauth payment card's `tagId` and polls until the session reaches `started` (up to `--timeout` seconds, default `60.0`, polling every `--poll-interval` seconds, default `2.0`):
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json start --evse-id "CH*WWZ*E123456"
+uv run readyhome start --evse-id "CH*WWZ*E123456"
 ```
 
 Useful `start` options:
@@ -120,10 +128,10 @@ Useful `start` options:
 Stop the active session on a known charger, by specific `ChargeLog` ID, or stop all active sessions:
 
 ```bash
-uv run readyhome --token-file ~/.readyhome_tokens.json stop --evse-id "CH*WWZ*E123456"
-uv run readyhome --token-file ~/.readyhome_tokens.json stop --connector-id "CONNECTOR_ID"
-uv run readyhome --token-file ~/.readyhome_tokens.json stop --charge-log-id "CHARGE_LOG_ID"
-uv run readyhome --token-file ~/.readyhome_tokens.json stop --all
+uv run readyhome stop --evse-id "CH*WWZ*E123456"
+uv run readyhome stop --connector-id "CONNECTOR_ID"
+uv run readyhome stop --charge-log-id "CHARGE_LOG_ID"
+uv run readyhome stop --all
 ```
 
 ---

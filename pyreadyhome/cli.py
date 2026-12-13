@@ -15,6 +15,8 @@ from .client import ReadyHomeClient
 from .exceptions import ReadyHomeError
 from .models import SessionTokens
 
+DEFAULT_TOKEN_FILE = Path(".readyhome.json")
+
 
 def _serialize(obj: Any) -> Any:
     if is_dataclass(obj) and not isinstance(obj, type):
@@ -75,8 +77,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--token-file",
         type=Path,
-        default=None,
-        help="Optional JSON file to load/persist session and refresh tokens (mode 0600)",
+        default=Path(os.environ.get("READYHOME_TOKEN_FILE") or DEFAULT_TOKEN_FILE),
+        help=(
+            "JSON file to load/persist session and refresh tokens "
+            "(default: ./.readyhome.json, or READYHOME_TOKEN_FILE env var, mode 0600)"
+        ),
     )
     parser.add_argument(
         "--json",
@@ -86,6 +91,27 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    login_p = subparsers.add_parser(
+        "login",
+        help="Log in and save session tokens to the token file",
+    )
+    login_p.add_argument(
+        "--username",
+        default=argparse.SUPPRESS,
+        help="Account email/username (or READYHOME_USERNAME env var)",
+    )
+    login_p.add_argument(
+        "--password",
+        default=argparse.SUPPRESS,
+        help="Account password (or READYHOME_PASSWORD env var)",
+    )
+    login_p.add_argument(
+        "--ask-password",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Prompt for account password on the terminal without echoing",
+    )
 
     status_p = subparsers.add_parser("status", help="Show connector and active session status")
     status_grp = status_p.add_mutually_exclusive_group(required=True)
@@ -123,6 +149,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _prompt_username() -> str:
+    try:
+        username = input("Username: ").strip()
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise ReadyHomeError("Login prompt cancelled.") from exc
+    if not username:
+        raise ReadyHomeError("Username cannot be empty.")
+    return username
+
+
+def _prompt_password() -> str:
+    try:
+        password = getpass.getpass("Password: ")
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise ReadyHomeError("Password prompt cancelled.") from exc
+    if not password:
+        raise ReadyHomeError("Password cannot be empty.")
+    return password
+
+
 def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> None:
     if client.session_token:
         return
@@ -131,12 +177,7 @@ def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> 
             raise ReadyHomeError(
                 "Username required: provide --username or READYHOME_USERNAME when using --ask-password."
             )
-        try:
-            password = getpass.getpass("Password: ")
-        except (EOFError, KeyboardInterrupt) as exc:
-            raise ReadyHomeError("Password prompt cancelled.") from exc
-        if not password:
-            raise ReadyHomeError("Password cannot be empty.")
+        password = _prompt_password()
     else:
         password = args.password
 
@@ -145,8 +186,8 @@ def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> 
         _save_tokens(args.token_file, tokens)
         return
     raise ReadyHomeError(
-        "Authentication required: provide --username/--password (or --ask-password, "
-        "READYHOME_USERNAME/READYHOME_PASSWORD) or a --token-file containing an existing session."
+        "Authentication required: run `readyhome login`, provide --username/--password "
+        "(or --ask-password, READYHOME_USERNAME/READYHOME_PASSWORD), or use a valid --token-file."
     )
 
 
@@ -191,6 +232,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             session_token=session_token,
             refresh_token=refresh_token,
         ) as client:
+            if args.command == "login":
+                username = args.username or _prompt_username()
+                password = _prompt_password() if (args.ask_password or not args.password) else args.password
+                tokens = client.login(username, password)
+                _save_tokens(args.token_file, tokens)
+                if args.as_json:
+                    print(
+                        json.dumps(
+                            {"authenticated": True, "token_file": str(args.token_file)},
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(f"Logged in; tokens saved to {args.token_file}")
+                return 0
+
             _ensure_authenticated(client, args)
 
             if args.command == "status":
