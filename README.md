@@ -1,6 +1,13 @@
 # pyreadyhome
 
-Python client and CLI replicating the **WWZ readyhome+** Android app (`com.hastobe.wwzenergieag` v3.5.0, powered by the ChargePoint / has·to·be `be.ENERGISED` GraphQL backend) for interacting with a known EV charger.
+Python client, CLI, and Home Assistant integration replicating the **WWZ readyhome+** Android app (`com.hastobe.wwzenergieag` v3.5.0, powered by the ChargePoint / has·to·be `be.ENERGISED` GraphQL backend) for interacting with a known EV charger.
+
+> [!WARNING]
+> **AI-generated codebase:** This repository was written by AI with human guidance and **no human code review**. Review the code yourself before relying on it, and use it at your own risk.
+>
+> **No affiliation:** This is an unofficial project and is **not affiliated with, endorsed by, or connected to** any of the companies involved:
+> - **WWZ AG / WWZ Energie AG** (operator of *readyhome+*)
+> - **ChargePoint, Inc. / ChargePoint Austria GmbH** (formerly **has·to·be gmbh**, provider of the *be.ENERGISED* / *eDriver.APP* platform)
 
 ## Features
 
