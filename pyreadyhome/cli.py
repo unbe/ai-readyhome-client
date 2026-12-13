@@ -14,6 +14,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
+from ._version import __version__
 from .client import ReadyHomeClient
 from .exceptions import ReadyHomeError
 from .models import ChargeLog, Connector
@@ -125,6 +126,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help="Log raw HTTP requests and responses to stderr",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
 
     subparsers = parser.add_subparsers(

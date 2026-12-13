@@ -646,8 +646,35 @@ class TestReadyHomeClient(unittest.TestCase):
         self.assertIn('"Content-Type": "application/json"', logs)
         self.assertIn(resp.text, logs)
 
+    def test_package_version_and_default_user_agent(self) -> None:
+        import importlib.metadata
+
+        import pyreadyhome
+        from pyreadyhome.config import DEFAULT_USER_AGENT
+
+        self.assertEqual(pyreadyhome.__version__, importlib.metadata.version("pyreadyhome"))
+        self.assertEqual(DEFAULT_USER_AGENT, f"pyreadyhome/{pyreadyhome.__version__}")
+
+        self.client.anon_session_token = "anon-sess"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {"data": {"connector": {"id": "conn-1", "status": {"simple": "Available"}}}},
+        )
+        self.client.get_connector("conn-1")
+        headers = self.mock_session.post.call_args.kwargs["headers"]
+        self.assertEqual(headers["User-Agent"], f"pyreadyhome/{pyreadyhome.__version__}")
+
 
 class TestCli(unittest.TestCase):
+    def test_cli_version(self) -> None:
+        import pyreadyhome
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), self.assertRaises(SystemExit) as ctx:
+            cli.main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(stdout.getvalue().strip(), f"readyhome {pyreadyhome.__version__}")
+
     def test_cli_help(self) -> None:
         expected_commands = ["login", "connector", "status", "sessions", "cards", "start", "stop"]
         stdout = io.StringIO()

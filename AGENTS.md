@@ -4,3 +4,4 @@
 - Ask before making authenticated external requests. Generic requests are fine, something using my credentials needs confirmation.
 - Maintain a `MEMORY.md` file in the project root as the source of truth for architectural decisions, system design, domain models, and tricky edge cases. Read it before making design decisions or writing complex code. Update it whenever you discover or build non-obvious context, make architectural choices, or resolve subtle bugs.
 - Use subagents whenever it speeds up the task
+- Bump `__version__` in `pyreadyhome/_version.py` on non-miniscule changes (and run `uv sync` so `uv.lock` and installed metadata stay in sync).

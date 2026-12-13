@@ -69,7 +69,7 @@ Requests to `https://wwz.v2.api.htb.services/graphql/` are standard JSON GraphQL
 ```
 
 Headers sent by the app (`UserAgentInterceptor` + `RequestAuthInterceptor`):
-- `User-Agent`: `com.hastobe.wwzenergieag/332400 (Android; Linux; Python) Version/3.5.0`
+- `User-Agent`: app sends `com.hastobe.wwzenergieag/332400 (Android; Linux; Python) Version/3.5.0`; `pyreadyhome` defaults to `pyreadyhome/<__version__>` (the backend does not enforce the Android app's `User-Agent`)
 - `Accept-Language`: `en-US` (configurable on `ReadyHomeClient`)
 - `Content-Type`: `application/json`
 - `Authorization`: `Bearer <token>`

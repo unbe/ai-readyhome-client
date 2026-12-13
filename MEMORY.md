@@ -7,7 +7,7 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 - **GraphQL endpoint:** `https://wwz.v2.api.htb.services/graphql/` (from `BrandingHolder`)
 - **Subscriptions endpoint:** `https://wwz.v2.api.htb.services/subscriptions` (not needed; app uses polling for start status and active sessions)
 - **Headers (`UserAgentInterceptor`):**
-  - `User-Agent`: `com.hastobe.wwzenergieag/332400 (Android; Linux; Python) Version/3.5.0`
+  - `User-Agent`: Android app sends `com.hastobe.wwzenergieag/332400 (Android; Linux; Python) Version/3.5.0`; `pyreadyhome` defaults to `pyreadyhome/<__version__>` (verified accepted by the GraphQL backend; overrideable via `ReadyHomeClient(user_agent=...)`)
   - `Accept-Language`: language tag (e.g. `en-US`)
   - `Content-Type`: `application/json`
 
@@ -48,6 +48,7 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 
 ## Architecture (`pyreadyhome`)
 
+- `_version.py`: single source of truth for `__version__` (used by Hatchling `[tool.hatch.version]`, `pyreadyhome.__version__`, `DEFAULT_USER_AGENT`, and `readyhome --version`). Bump on non-miniscule changes and run `uv sync`.
 - `config.py`: API URL, static init token, user-agent, timeout defaults.
 - `exceptions.py`: typed exception hierarchy (`ReadyHomeError`, `GraphQLError`, `AuthenticationError`, `EmailConfirmationRequiredError`, `ConnectorNotFoundError`, `ChargingStartError`, `ChargingTimeoutError`, `ChargingStopError`).
 - `qr.py`: `EVSEID_REGEX` extraction/normalization.
@@ -59,6 +60,6 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 ## Packaging & Tooling (`uv`)
 
 - Managed with `uv` (`pyproject.toml`, `uv.lock`, `.python-version` pinned to `3.13`, `requires-python = ">=3.10"`).
-- Build backend: `hatchling` (`hatchling.build` with wheel packages `["pyreadyhome"]`).
+- Build backend: `hatchling` (`hatchling.build` with dynamic version from `pyreadyhome/_version.py` and wheel packages `["pyreadyhome"]`).
 - `[dependency-groups]` includes `dev = ["pytest>=8.0"]`.
 - `.venv/` is gitignored; run commands via `uv sync` and `uv run ...`.

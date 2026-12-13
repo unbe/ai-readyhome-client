@@ -1,5 +1,6 @@
 """Python client for the WWZ readyhome+ EV charging app."""
 
+from ._version import __version__
 from .client import AuthScope, ReadyHomeClient
 from .exceptions import (
     AuthenticationError,
@@ -28,6 +29,7 @@ from .models import (
 from .qr import extract_evse_id, normalize_evse_id
 
 __all__ = [
+    "__version__",
     "AuthScope",
     "AuthenticationError",
     "ChargeLog",

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyreadyhome"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Python client for WWZ readyhome+ (be.ENERGISED / has.to.be GraphQL API)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,6 +19,9 @@ readyhome = "pyreadyhome.cli:main"
 dev = [
     "pytest>=8.0",
 ]
+
+[tool.hatch.version]
+path = "pyreadyhome/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pyreadyhome"]

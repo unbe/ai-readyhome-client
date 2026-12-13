@@ -1,7 +1,9 @@
-"""Configuration defaults extracted from readyhome+ v3.5.0 (com.hastobe.wwzenergieag)."""
+"""Configuration defaults for pyreadyhome."""
+
+from ._version import __version__
 
 DEFAULT_GRAPHQL_URL = "https://wwz.v2.api.htb.services/graphql/"
-DEFAULT_USER_AGENT = "com.hastobe.wwzenergieag/332400 (Android; Linux; Python) Version/3.5.0"
+DEFAULT_USER_AGENT = f"pyreadyhome/{__version__}"
 DEFAULT_ACCEPT_LANGUAGE = "en-US"
 DEFAULT_LOGIN_TOKEN = (
     "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCJ9."
