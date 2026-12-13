@@ -1,0 +1,506 @@
+"""Python client for the WWZ readyhome+ (be.ENERGISED) GraphQL API."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import requests
+
+from . import queries
+from .config import (
+    DEFAULT_ACCEPT_LANGUAGE,
+    DEFAULT_GRAPHQL_URL,
+    DEFAULT_LOGIN_TOKEN,
+    DEFAULT_TIMEOUT,
+    DEFAULT_USER_AGENT,
+)
+from .exceptions import (
+    AuthenticationError,
+    ChargingStartError,
+    ChargingStopError,
+    ChargingTimeoutError,
+    ConnectorNotFoundError,
+    EmailConfirmationRequiredError,
+    GraphQLError,
+    ReadyHomeError,
+)
+from .models import (
+    ChargeLog,
+    ChargerStatus,
+    ChargingPoint,
+    Connector,
+    PaymentCard,
+    RemoteStartAttempt,
+    RemoteStartResult,
+    RemoteStopResult,
+    SessionTokens,
+)
+from .qr import normalize_evse_id
+
+
+class ReadyHomeClient:
+    """Synchronous client replicating the readyhome+ mobile app GraphQL workflow."""
+
+    def __init__(
+        self,
+        *,
+        api_url: str = DEFAULT_GRAPHQL_URL,
+        login_token: str = DEFAULT_LOGIN_TOKEN,
+        session_token: str | None = None,
+        refresh_token: str | None = None,
+        user_agent: str = DEFAULT_USER_AGENT,
+        accept_language: str = DEFAULT_ACCEPT_LANGUAGE,
+        timeout: float = DEFAULT_TIMEOUT,
+        session: requests.Session | None = None,
+    ) -> None:
+        self.api_url = api_url
+        self.login_token = login_token
+        self.session_token = session_token
+        self.refresh_token = refresh_token
+        self.user_agent = user_agent
+        self.accept_language = accept_language
+        self.timeout = timeout
+        self._owns_session = session is None
+        self._session = session if session is not None else requests.Session()
+
+    def __enter__(self) -> ReadyHomeClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the underlying HTTP session if owned by this client."""
+        if self._owns_session:
+            self._session.close()
+
+    def _execute(
+        self,
+        query: str,
+        variables: dict[str, Any] | None = None,
+        *,
+        operation_name: str | None = None,
+        auth_token: str | None = None,
+        allow_refresh: bool = True,
+    ) -> dict[str, Any]:
+        token = auth_token if auth_token is not None else self.session_token
+        headers = {
+            "User-Agent": self.user_agent,
+            "Accept-Language": self.accept_language,
+            "Content-Type": "application/json",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        payload: dict[str, Any] = {
+            "query": query,
+            "variables": variables or {},
+        }
+        if operation_name:
+            payload["operationName"] = operation_name
+
+        response = self._session.post(
+            self.api_url,
+            json=payload,
+            headers=headers,
+            timeout=self.timeout,
+        )
+
+        if response.status_code == 401 and allow_refresh and auth_token is None and self.refresh_token:
+            self.renew_session()
+            return self._execute(
+                query,
+                variables,
+                operation_name=operation_name,
+                auth_token=None,
+                allow_refresh=False,
+            )
+
+        if response.status_code in (401, 403):
+            raise AuthenticationError(
+                f"Authentication failed with HTTP {response.status_code}: {response.text}"
+            )
+
+        response.raise_for_status()
+        body = response.json()
+        errors = body.get("errors") or []
+        data = body.get("data")
+
+        if errors and (not isinstance(data, dict) or all(v is None for v in data.values())):
+            messages = "; ".join(err.get("message", "Unknown GraphQL error") for err in errors)
+            raise GraphQLError(messages, errors=errors)
+
+        return data if isinstance(data, dict) else {}
+
+    # ------------------------------------------------------------------
+    # Authentication
+    # ------------------------------------------------------------------
+
+    def login(self, username: str, password: str) -> SessionTokens:
+        """Authenticate with username/password and store the returned tokens."""
+        try:
+            data = self._execute(
+                queries.INIT_SESSION,
+                {"username": username, "password": password},
+                operation_name="initSession",
+                auth_token=self.login_token,
+                allow_refresh=False,
+            )
+        except GraphQLError as exc:
+            for err in exc.errors:
+                extensions = err.get("extensions") or {}
+                if any(v == "EMAIL_CONFIRMATION_REQUIRED" for v in extensions.values()):
+                    raise EmailConfirmationRequiredError(str(exc)) from exc
+            raise AuthenticationError(str(exc)) from exc
+
+        session_data = data.get("initSession")
+        if not session_data:
+            raise AuthenticationError("Login succeeded without returning session tokens.")
+
+        tokens = SessionTokens.from_dict(session_data)
+        self.session_token = tokens.session_token
+        self.refresh_token = tokens.refresh_token
+        return tokens
+
+    def renew_session(self, refresh_token: str | None = None) -> SessionTokens:
+        """Refresh session and refresh tokens using the current refresh token."""
+        token = refresh_token or self.refresh_token
+        if not token:
+            raise AuthenticationError("No refresh token available.")
+
+        try:
+            data = self._execute(
+                queries.RENEW_SESSION,
+                operation_name="renewSession",
+                auth_token=token,
+                allow_refresh=False,
+            )
+        except GraphQLError as exc:
+            raise AuthenticationError("Refresh token refreshing failed.") from exc
+
+        session_data = data.get("renewSession")
+        if not session_data or not session_data.get("sessionToken"):
+            raise AuthenticationError("Refresh token refreshing failed.")
+
+        tokens = SessionTokens.from_dict(session_data)
+        self.session_token = tokens.session_token
+        self.refresh_token = tokens.refresh_token
+        return tokens
+
+    def get_user(self) -> dict[str, Any]:
+        """Return the authenticated contact profile."""
+        data = self._execute(queries.USERDATA, operation_name="userdata")
+        return data.get("contact") or {}
+
+    # ------------------------------------------------------------------
+    # Known charger & status
+    # ------------------------------------------------------------------
+
+    def get_connector_by_evse_id(self, evse_id_or_qr: str) -> Connector:
+        """Resolve a connector from an EVSE-ID or scanned QR code string."""
+        evse_id = normalize_evse_id(evse_id_or_qr)
+        data = self._execute(
+            queries.CONNECTOR_FOR_EVSEID,
+            {"evseId": evse_id},
+            operation_name="connectorForEvseid",
+        )
+        connector_data = data.get("connectorByEvseId")
+        if not connector_data:
+            raise ConnectorNotFoundError(f"Connector not found for EVSE-ID: {evse_id}")
+        return Connector.from_dict(connector_data)
+
+    def get_connector(self, connector_id: str) -> Connector:
+        """Fetch a connector by its internal connector ID."""
+        data = self._execute(
+            queries.CONNECTOR_BY_ID,
+            {"conId": connector_id},
+            operation_name="connectorById",
+        )
+        connector_data = data.get("connector")
+        if not connector_data:
+            raise ConnectorNotFoundError(f"Connector not found: {connector_id}")
+        return Connector.from_dict(connector_data)
+
+    def get_charging_point(self, cp_id: str) -> ChargingPoint:
+        """Fetch charging point details by station ID."""
+        data = self._execute(
+            queries.CP_BY_ID,
+            {"cpId": cp_id},
+            operation_name="cpById",
+        )
+        cp_data = data.get("cp")
+        if not cp_data:
+            raise ConnectorNotFoundError(f"Charging point not found: {cp_id}")
+        return ChargingPoint.from_dict(cp_data)
+
+    def has_remote_commands(self, cp_id: str) -> bool:
+        """Check whether a charging point supports remote start/stop commands."""
+        data = self._execute(
+            queries.CP_CAPABILITIES,
+            {"id": cp_id},
+            operation_name="cpCapabilities",
+        )
+        caps = data.get("cpCapabilities") or {}
+        return bool(caps.get("hasRemoteCommands", False))
+
+    def get_charge_history(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+    ) -> list[ChargeLog]:
+        """Fetch user charge logs, optionally filtered by status ('started' or 'stopped')."""
+        variables: dict[str, Any] = {
+            "pagination": {"limit": limit, "offset": offset},
+            "type": "contact",
+        }
+        if status is not None:
+            variables["filter"] = {"status": status}
+
+        data = self._execute(
+            queries.CHARGE_LOGS,
+            variables,
+            operation_name="chargeLogs",
+        )
+        paged = data.get("chargelogsPaged") or {}
+        raw_logs = paged.get("data") or []
+        return [ChargeLog.from_dict(item) for item in raw_logs if item]
+
+    def get_active_sessions(self, limit: int = 50, offset: int = 0) -> list[ChargeLog]:
+        """Return currently active ('started') charging sessions for the user."""
+        return self.get_charge_history(limit=limit, offset=offset, status="started")
+
+    def get_charge_log(self, charge_log_id: str) -> ChargeLog:
+        """Fetch a single charge log by its ID."""
+        data = self._execute(
+            queries.CHARGE_LOG_BY_ID,
+            {"id": charge_log_id},
+            operation_name="chargeLogByID",
+        )
+        log_data = data.get("chargelog")
+        if not log_data:
+            raise ReadyHomeError(f"Charge log not found: {charge_log_id}")
+        return ChargeLog.from_dict(log_data)
+
+    def get_charger_status(
+        self,
+        *,
+        connector_id: str | None = None,
+        evse_id: str | None = None,
+    ) -> ChargerStatus:
+        """Fetch live connector status combined with any matching active charging session."""
+        connector = self._resolve_connector(connector_id=connector_id, evse_id=evse_id)
+        active_sessions = self.get_active_sessions()
+        matched_session = next(
+            (s for s in active_sessions if self._session_matches_connector(s, connector)),
+            None,
+        )
+        return ChargerStatus(connector=connector, active_session=matched_session)
+
+    # ------------------------------------------------------------------
+    # Payment cards / tags
+    # ------------------------------------------------------------------
+
+    def get_available_cards(
+        self,
+        connector_id: str,
+        *,
+        include_expired: bool = False,
+    ) -> list[PaymentCard]:
+        """List payment cards available to start charging on the given connector."""
+        data = self._execute(
+            queries.AVAILABLE_CARDS_FOR_CHARGING,
+            {"connectorId": connector_id},
+            operation_name="availableCardsForCharging",
+        )
+        raw_cards = data.get("availableCardsForChargingProcess") or []
+        cards = [PaymentCard.from_dict(item) for item in raw_cards if item]
+        if include_expired:
+            return cards
+        return [card for card in cards if card.is_active]
+
+    def get_cards(self) -> list[PaymentCard]:
+        """List all payment cards/contracts associated with the user account."""
+        data = self._execute(queries.LOAD_CARDS, operation_name="loadCards")
+        paged = data.get("cardsPaged") or {}
+        raw_cards = paged.get("data") or []
+        return [PaymentCard.from_dict(item) for item in raw_cards if item]
+
+    # ------------------------------------------------------------------
+    # Start & stop charging
+    # ------------------------------------------------------------------
+
+    def attempt_start_charging(self, connector_id: str, tag_id: str) -> RemoteStartAttempt:
+        """Initiate an asynchronous remote start attempt on a connector."""
+        data = self._execute(
+            queries.ATTEMPT_START_CHARGING,
+            {"input": {"connectorId": connector_id, "tagId": tag_id}},
+            operation_name="attemptStartCharging",
+        )
+        attempt_data = data.get("attemptRemoteStart")
+        if not attempt_data:
+            raise ChargingStartError("Remote start attempt returned an empty response.")
+        return RemoteStartAttempt.from_dict(attempt_data)
+
+    def get_start_attempt_status(self, attempt_id: str) -> RemoteStartAttempt:
+        """Poll the status of a previously initiated remote start attempt."""
+        data = self._execute(
+            queries.ATTEMPT_START_CHARGING_STATUS,
+            {"id": attempt_id},
+            operation_name="attemptStartChargingStatus",
+        )
+        status_data = data.get("remoteStartAttemptStatus")
+        if not status_data:
+            raise ChargingStartError(f"Remote start attempt not found: {attempt_id}")
+        return RemoteStartAttempt.from_dict(status_data)
+
+    def start_charging(
+        self,
+        *,
+        connector_id: str | None = None,
+        evse_id: str | None = None,
+        tag_id: str | None = None,
+        wait: bool = True,
+        poll_interval: float = 2.0,
+        timeout: float = 60.0,
+    ) -> ChargeLog | RemoteStartAttempt:
+        """Start charging on a known connector/EVSE-ID and optionally wait until started."""
+        resolved_connector_id = connector_id
+        if resolved_connector_id is None:
+            if evse_id is None:
+                raise ValueError("Either connector_id or evse_id must be provided.")
+            resolved_connector_id = self.get_connector_by_evse_id(evse_id).id
+
+        resolved_tag_id = tag_id or self._pick_default_tag_id(resolved_connector_id)
+        attempt = self.attempt_start_charging(resolved_connector_id, resolved_tag_id)
+        if attempt.is_failure:
+            raise ChargingStartError(
+                attempt.failure_reason or f"Remote start failed with status {attempt.status}",
+                status=attempt.status,
+                failure_reason=attempt.failure_reason,
+            )
+
+        if not wait:
+            return attempt
+
+        deadline = time.monotonic() + timeout
+        charge_log_id = attempt.charge_log_id
+
+        while not (attempt.status == "charge_log_attached" and charge_log_id):
+            if time.monotonic() >= deadline:
+                raise ChargingTimeoutError(
+                    "Timed out waiting for remote start attempt to attach a charge log.",
+                    status=attempt.status,
+                    failure_reason=attempt.failure_reason,
+                )
+            time.sleep(poll_interval)
+            attempt = self.get_start_attempt_status(attempt.id)
+            if attempt.is_failure:
+                raise ChargingStartError(
+                    attempt.failure_reason or f"Remote start failed with status {attempt.status}",
+                    status=attempt.status,
+                    failure_reason=attempt.failure_reason,
+                )
+            charge_log_id = attempt.charge_log_id
+
+        while True:
+            charge_log = self.get_charge_log(charge_log_id)
+            if charge_log.status == "started":
+                return charge_log
+            if time.monotonic() >= deadline:
+                raise ChargingTimeoutError(
+                    f"Timed out waiting for charge log {charge_log_id} to reach 'started' "
+                    f"(last status: {charge_log.status}).",
+                    status=charge_log.status,
+                )
+            time.sleep(poll_interval)
+
+    def remote_start_direct(self, connector_id: str, tag_id: str) -> RemoteStartResult:
+        """Legacy synchronous remoteStart mutation using AuthorizationType.AUTO."""
+        data = self._execute(
+            queries.START_CHARGING,
+            {
+                "auth": {"identifier": tag_id, "type": "AUTO"},
+                "connector": connector_id,
+            },
+            operation_name="startCharging",
+        )
+        result_data = data.get("remoteStart")
+        if not result_data:
+            raise ChargingStartError("remoteStart returned an empty response.")
+        return RemoteStartResult.from_dict(result_data)
+
+    def stop_charging(self, charge_log_id: str) -> RemoteStopResult:
+        """Stop an active charging session using its ChargeLog ID."""
+        data = self._execute(
+            queries.STOP_CHARGING,
+            {"transactionID": charge_log_id},
+            operation_name="stopCharging",
+        )
+        stop_data = data.get("remoteStop")
+        if not stop_data:
+            raise ChargingStopError(f"remoteStop returned an empty response for {charge_log_id}.")
+        return RemoteStopResult.from_dict(stop_data)
+
+    def stop_charger(
+        self,
+        *,
+        connector_id: str | None = None,
+        evse_id: str | None = None,
+    ) -> list[RemoteStopResult]:
+        """Stop active session(s) for a specific charger, or all active sessions if omitted."""
+        target_connector: Connector | None = None
+        if connector_id is not None or evse_id is not None:
+            target_connector = self._resolve_connector(connector_id=connector_id, evse_id=evse_id)
+
+        sessions = self.get_active_sessions()
+        if target_connector is not None:
+            sessions = [
+                s for s in sessions if self._session_matches_connector(s, target_connector)
+            ]
+
+        if not sessions:
+            raise ChargingStopError("No matching active charging session found to stop.")
+
+        return [self.stop_charging(session.id) for session in sessions]
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _resolve_connector(
+        self,
+        *,
+        connector_id: str | None = None,
+        evse_id: str | None = None,
+    ) -> Connector:
+        if connector_id is not None:
+            return self.get_connector(connector_id)
+        if evse_id is not None:
+            return self.get_connector_by_evse_id(evse_id)
+        raise ValueError("Either connector_id or evse_id must be provided.")
+
+    def _pick_default_tag_id(self, connector_id: str) -> str:
+        cards = self.get_available_cards(connector_id)
+        if not cards:
+            raise ChargingStartError(
+                f"No active payment cards available for connector {connector_id}."
+            )
+        non_preauth = [card for card in cards if not card.preauth_required]
+        if not non_preauth:
+            raise ChargingStartError(
+                "Only pre-authorization payment cards are available for this connector; "
+                "pass tag_id explicitly or complete pre-authorization."
+            )
+        return non_preauth[0].tag_id
+
+    @staticmethod
+    def _session_matches_connector(session: ChargeLog, connector: Connector) -> bool:
+        if session.connector is None:
+            return False
+        if session.connector.id == connector.id:
+            return True
+        if connector.evse_id and session.connector.evse_id:
+            return session.connector.evse_id == connector.evse_id
+        return False

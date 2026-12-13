@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyreadyhome"
+version = "0.1.0"
+description = "Python client for WWZ readyhome+ (be.ENERGISED / has.to.be GraphQL API)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28",
+]
+
+[project.scripts]
+readyhome = "pyreadyhome.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pyreadyhome*"]

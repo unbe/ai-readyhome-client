@@ -1,0 +1,547 @@
+"""Unit tests for pyreadyhome."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from pyreadyhome import (
+    ChargingStartError,
+    ChargingStopError,
+    ChargingTimeoutError,
+    ConnectorNotFoundError,
+    EmailConfirmationRequiredError,
+    ReadyHomeClient,
+    cli,
+    extract_evse_id,
+    normalize_evse_id,
+)
+from pyreadyhome.config import DEFAULT_LOGIN_TOKEN
+
+
+def _mock_response(status_code: int = 200, payload: dict[str, Any] | None = None, text: str = "") -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.text = text or json.dumps(payload or {})
+    resp.json.return_value = payload or {}
+    resp.raise_for_status = MagicMock()
+    if status_code >= 400:
+        import requests
+
+        resp.raise_for_status.side_effect = requests.HTTPError(f"HTTP {status_code}")
+    return resp
+
+
+class TestQrParsing(unittest.TestCase):
+    def test_extract_evse_id_raw_and_url(self) -> None:
+        self.assertEqual(extract_evse_id("CH*WWZ*E123456"), "CH*WWZ*E123456")
+        self.assertEqual(
+            extract_evse_id("https://wwz.beenergised.cloud/qr/CH*WWZ*E00123*1"),
+            "CH*WWZ*E00123*1",
+        )
+        self.assertEqual(extract_evse_id("CHWWZE123456"), "CHWWZE123456")
+        self.assertIsNone(extract_evse_id("https://example.com/no-evse-here"))
+        self.assertEqual(normalize_evse_id("  https://x.ch/?id=DE*HTB*E999  "), "DE*HTB*E999")
+
+
+class TestReadyHomeClient(unittest.TestCase):
+    def setUp(self) -> None:
+        self.mock_session = MagicMock()
+        self.client = ReadyHomeClient(session=self.mock_session)
+
+    def test_login_sends_init_token_and_stores_tokens(self) -> None:
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "initSession": {
+                        "__typename": "SessionAuthenticationResponse",
+                        "sessionToken": "sess-123",
+                        "refreshToken": "ref-456",
+                    }
+                }
+            },
+        )
+
+        tokens = self.client.login("user@example.com", "secret")
+        self.assertEqual(tokens.session_token, "sess-123")
+        self.assertEqual(tokens.refresh_token, "ref-456")
+        self.assertEqual(self.client.session_token, "sess-123")
+        self.assertEqual(self.client.refresh_token, "ref-456")
+
+        _, kwargs = self.mock_session.post.call_args
+        self.assertEqual(kwargs["headers"]["Authorization"], f"Bearer {DEFAULT_LOGIN_TOKEN}")
+        self.assertEqual(kwargs["json"]["operationName"], "initSession")
+        self.assertEqual(
+            kwargs["json"]["variables"],
+            {"username": "user@example.com", "password": "secret"},
+        )
+
+    def test_login_email_confirmation_required(self) -> None:
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": None,
+                "errors": [
+                    {
+                        "message": "Email confirmation required",
+                        "extensions": {"code": "EMAIL_CONFIRMATION_REQUIRED"},
+                    }
+                ],
+            },
+        )
+
+        with self.assertRaises(EmailConfirmationRequiredError):
+            self.client.login("user@example.com", "secret")
+
+    def test_401_triggers_renew_session_and_retries(self) -> None:
+        self.client.session_token = "expired-sess"
+        self.client.refresh_token = "old-ref"
+
+        self.mock_session.post.side_effect = [
+            _mock_response(401, text="Unauthorized"),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "renewSession": {
+                            "__typename": "SessionAuthenticationResponse",
+                            "sessionToken": "new-sess",
+                            "refreshToken": "new-ref",
+                        }
+                    }
+                },
+            ),
+            _mock_response(200, {"data": {"contact": {"id": "c1", "email": "u@example.com"}}}),
+        ]
+
+        user = self.client.get_user()
+        self.assertEqual(user["id"], "c1")
+        self.assertEqual(self.client.session_token, "new-sess")
+        self.assertEqual(self.client.refresh_token, "new-ref")
+
+        calls = self.mock_session.post.call_args_list
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer expired-sess")
+        self.assertEqual(calls[1].kwargs["headers"]["Authorization"], "Bearer old-ref")
+        self.assertEqual(calls[1].kwargs["json"]["operationName"], "renewSession")
+        self.assertEqual(calls[2].kwargs["headers"]["Authorization"], "Bearer new-sess")
+
+    def test_get_connector_by_evse_id_and_not_found(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "connectorByEvseId": {
+                        "id": "conn-1",
+                        "label": "1",
+                        "evseId": "CH*WWZ*E1001",
+                        "status": {"simple": "Available"},
+                        "connectorType": {"maxPowerRating": 22.0, "plugType": "TYPE_2"},
+                        "sortOrder": 1,
+                        "cp": {"id": "cp-1", "publicName": "Garage Spot 1", "status": {"simple": "Available"}},
+                    }
+                }
+            },
+        )
+
+        connector = self.client.get_connector_by_evse_id("https://qr.wwz.ch/CH*WWZ*E1001")
+        self.assertEqual(connector.id, "conn-1")
+        self.assertEqual(connector.evse_id, "CH*WWZ*E1001")
+        self.assertEqual(connector.status, "Available")
+        self.assertEqual(connector.cp.public_name, "Garage Spot 1")
+
+        self.mock_session.post.return_value = _mock_response(200, {"data": {"connectorByEvseId": None}})
+        with self.assertRaises(ConnectorNotFoundError):
+            self.client.get_connector_by_evse_id("CH*WWZ*E9999")
+
+    def test_get_active_sessions_variables(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "chargelogsPaged": {
+                        "pagination": {"isLastPage": True, "offset": 0, "totalCount": 1, "limit": 50},
+                        "data": [
+                            {
+                                "id": "log-100",
+                                "status": "started",
+                                "sessionId": "ocpp-sess-999",
+                                "energyConsumption": 4.25,
+                                "connector": {
+                                    "id": "conn-1",
+                                    "evseId": "CH*WWZ*E1001",
+                                    "status": {"simple": "Occupied"},
+                                },
+                            }
+                        ],
+                    }
+                }
+            },
+        )
+
+        sessions = self.client.get_active_sessions()
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].id, "log-100")
+        self.assertEqual(sessions[0].session_id, "ocpp-sess-999")
+        self.assertEqual(sessions[0].energy_consumption, 4.25)
+
+        _, kwargs = self.mock_session.post.call_args
+        self.assertEqual(
+            kwargs["json"]["variables"],
+            {
+                "pagination": {"limit": 50, "offset": 0},
+                "type": "contact",
+                "filter": {"status": "started"},
+            },
+        )
+
+    def test_get_charger_status_merges_connector_and_session(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.side_effect = [
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "connectorByEvseId": {
+                            "id": "conn-1",
+                            "evseId": "CH*WWZ*E1001",
+                            "status": {"simple": "Occupied"},
+                        }
+                    }
+                },
+            ),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "chargelogsPaged": {
+                            "data": [
+                                {
+                                    "id": "log-100",
+                                    "status": "started",
+                                    "energyConsumption": 7.5,
+                                    "connector": {"id": "conn-1", "evseId": "CH*WWZ*E1001"},
+                                }
+                            ]
+                        }
+                    }
+                },
+            ),
+        ]
+
+        status = self.client.get_charger_status(evse_id="CH*WWZ*E1001")
+        self.assertTrue(status.is_charging)
+        self.assertEqual(status.connector_status, "Occupied")
+        self.assertEqual(status.energy_consumption, 7.5)
+        self.assertEqual(status.active_session.id, "log-100")
+
+    def test_get_available_cards_filters_expired(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "availableCardsForChargingProcess": [
+                        {
+                            "id": "card-1",
+                            "tagId": "TAG-ACTIVE",
+                            "label": "My Card",
+                            "expiryDate": "2099-01-01T00:00:00Z",
+                            "preauthRequired": False,
+                            "type": "virtual",
+                        },
+                        {
+                            "id": "card-2",
+                            "tagId": "TAG-EXPIRED",
+                            "label": "Old Card",
+                            "expiryDate": "2020-01-01T00:00:00Z",
+                            "preauthRequired": False,
+                            "type": "virtual",
+                        },
+                    ]
+                }
+            },
+        )
+
+        cards = self.client.get_available_cards("conn-1")
+        self.assertEqual([c.tag_id for c in cards], ["TAG-ACTIVE"])
+        all_cards = self.client.get_available_cards("conn-1", include_expired=True)
+        self.assertEqual([c.tag_id for c in all_cards], ["TAG-ACTIVE", "TAG-EXPIRED"])
+
+    @patch("pyreadyhome.client.time.sleep", return_value=None)
+    def test_start_charging_full_polling_flow(self, _: MagicMock) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.side_effect = [
+            # 1. Resolve EVSE-ID -> connector_id
+            _mock_response(
+                200,
+                {"data": {"connectorByEvseId": {"id": "conn-1", "evseId": "CH*WWZ*E1001"}}},
+            ),
+            # 2. Fetch available cards -> pick tagId
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "availableCardsForChargingProcess": [
+                            {"id": "card-1", "tagId": "TAG-1", "preauthRequired": False}
+                        ]
+                    }
+                },
+            ),
+            # 3. attemptStartCharging
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "attemptRemoteStart": {
+                            "id": "att-1",
+                            "connectorId": "conn-1",
+                            "status": "pending",
+                            "isFailure": False,
+                            "chargeLogId": None,
+                        }
+                    }
+                },
+            ),
+            # 4. Poll attemptStartChargingStatus -> charge_log_attached
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "remoteStartAttemptStatus": {
+                            "id": "att-1",
+                            "connectorId": "conn-1",
+                            "status": "charge_log_attached",
+                            "isFailure": False,
+                            "chargeLogId": "log-555",
+                        }
+                    }
+                },
+            ),
+            # 5. Poll chargeLogByID -> pending then started
+            _mock_response(
+                200,
+                {"data": {"chargelog": {"id": "log-555", "status": "pending"}}},
+            ),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "chargelog": {
+                            "id": "log-555",
+                            "status": "started",
+                            "sessionId": "sess-555",
+                            "connector": {"id": "conn-1", "evseId": "CH*WWZ*E1001"},
+                        }
+                    }
+                },
+            ),
+        ]
+
+        result = self.client.start_charging(
+            evse_id="https://wwz.ch/CH*WWZ*E1001",
+            poll_interval=0.01,
+            timeout=5.0,
+        )
+        self.assertEqual(result.id, "log-555")
+        self.assertEqual(result.status, "started")
+
+        attempt_call = self.mock_session.post.call_args_list[2]
+        self.assertEqual(
+            attempt_call.kwargs["json"]["variables"],
+            {"input": {"connectorId": "conn-1", "tagId": "TAG-1"}},
+        )
+
+    @patch("pyreadyhome.client.time.sleep", return_value=None)
+    def test_start_charging_failure_raises(self, _: MagicMock) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.side_effect = [
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "attemptRemoteStart": {
+                            "id": "att-1",
+                            "connectorId": "conn-1",
+                            "status": "pending",
+                            "isFailure": False,
+                        }
+                    }
+                },
+            ),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "remoteStartAttemptStatus": {
+                            "id": "att-1",
+                            "connectorId": "conn-1",
+                            "status": "failed",
+                            "isFailure": True,
+                            "failureReason": "Connector offline",
+                        }
+                    }
+                },
+            ),
+        ]
+
+        with self.assertRaises(ChargingStartError) as ctx:
+            self.client.start_charging(
+                connector_id="conn-1",
+                tag_id="TAG-1",
+                poll_interval=0.01,
+                timeout=5.0,
+            )
+        self.assertEqual(ctx.exception.failure_reason, "Connector offline")
+
+    @patch("pyreadyhome.client.time.sleep", return_value=None)
+    @patch("pyreadyhome.client.time.monotonic")
+    def test_start_charging_timeout_raises(self, mock_mono: MagicMock, _: MagicMock) -> None:
+        self.client.session_token = "sess"
+        mock_mono.side_effect = [0.0, 2.0]  # deadline=1.0, immediately past deadline
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "data": {
+                    "attemptRemoteStart": {
+                        "id": "att-1",
+                        "connectorId": "conn-1",
+                        "status": "pending",
+                        "isFailure": False,
+                    }
+                }
+            },
+        )
+
+        with self.assertRaises(ChargingTimeoutError):
+            self.client.start_charging(
+                connector_id="conn-1",
+                tag_id="TAG-1",
+                poll_interval=0.01,
+                timeout=1.0,
+            )
+
+    def test_stop_charging_and_stop_charger_use_chargelog_id(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.side_effect = [
+            # get_connector_by_evse_id
+            _mock_response(
+                200,
+                {"data": {"connectorByEvseId": {"id": "conn-1", "evseId": "CH*WWZ*E1001"}}},
+            ),
+            # get_active_sessions
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "chargelogsPaged": {
+                            "data": [
+                                {
+                                    "id": "log-REAL-ID",
+                                    "sessionId": "session-DO-NOT-USE",
+                                    "status": "started",
+                                    "connector": {"id": "conn-1", "evseId": "CH*WWZ*E1001"},
+                                }
+                            ]
+                        }
+                    }
+                },
+            ),
+            # stopCharging
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "remoteStop": {
+                            "status": "ok",
+                            "message": "Stopped",
+                            "code": "200",
+                            "title": "Success",
+                        }
+                    }
+                },
+            ),
+        ]
+
+        results = self.client.stop_charger(evse_id="CH*WWZ*E1001")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].status, "ok")
+
+        stop_call = self.mock_session.post.call_args_list[2]
+        self.assertEqual(stop_call.kwargs["json"]["operationName"], "stopCharging")
+        self.assertEqual(stop_call.kwargs["json"]["variables"], {"transactionID": "log-REAL-ID"})
+
+    def test_stop_charger_no_active_session_raises(self) -> None:
+        self.client.session_token = "sess"
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {"data": {"chargelogsPaged": {"data": []}}},
+        )
+        with self.assertRaises(ChargingStopError):
+            self.client.stop_charger()
+
+
+class TestCli(unittest.TestCase):
+    def test_cli_help(self) -> None:
+        with self.assertRaises(SystemExit) as ctx:
+            cli.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+
+    def test_cli_login_token_file_permissions_and_status_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            token_path = Path(tmpdir) / "tokens.json"
+
+            with patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls:
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = None
+                instance.refresh_token = None
+
+                def fake_login(username: str, password: str) -> Any:
+                    from pyreadyhome.models import SessionTokens
+
+                    instance.session_token = "cli-sess"
+                    instance.refresh_token = "cli-ref"
+                    return SessionTokens("cli-sess", "cli-ref")
+
+                instance.login.side_effect = fake_login
+                from pyreadyhome.models import ChargerStatus, Connector
+
+                instance.get_charger_status.return_value = ChargerStatus(
+                    connector=Connector(id="conn-1", evse_id="CH*WWZ*E1001", status="Available"),
+                    active_session=None,
+                )
+
+                code = cli.main(
+                    [
+                        "--username",
+                        "u@example.com",
+                        "--password",
+                        "pw",
+                        "--token-file",
+                        str(token_path),
+                        "--json",
+                        "status",
+                        "--evse-id",
+                        "CH*WWZ*E1001",
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            self.assertTrue(token_path.exists())
+            mode = stat.S_IMODE(os.stat(token_path).st_mode)
+            self.assertEqual(mode, 0o600)
+            saved = json.loads(token_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved, {"session_token": "cli-sess", "refresh_token": "cli-ref"})
+
+
+if __name__ == "__main__":
+    unittest.main()

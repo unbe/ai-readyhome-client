@@ -1,0 +1,13 @@
+*.xapk
+*.apk
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+.readyhome_tokens.json

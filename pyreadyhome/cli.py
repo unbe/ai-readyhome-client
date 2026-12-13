@@ -1,0 +1,225 @@
+"""Command-line interface for pyreadyhome."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+from .client import ReadyHomeClient
+from .exceptions import ReadyHomeError
+from .models import SessionTokens
+
+
+def _serialize(obj: Any) -> Any:
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return asdict(obj)
+    if isinstance(obj, list):
+        return [_serialize(item) for item in obj]
+    return obj
+
+
+def _load_tokens(token_file: Path | None) -> tuple[str | None, str | None]:
+    if not token_file or not token_file.exists():
+        return None, None
+    data = json.loads(token_file.read_text(encoding="utf-8"))
+    return data.get("session_token"), data.get("refresh_token")
+
+
+def _save_tokens(token_file: Path | None, tokens: SessionTokens | tuple[str | None, str | None]) -> None:
+    if not token_file:
+        return
+    if isinstance(tokens, SessionTokens):
+        session_token, refresh_token = tokens.session_token, tokens.refresh_token
+    else:
+        session_token, refresh_token = tokens
+    if not session_token or not refresh_token:
+        return
+
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(
+            {"session_token": session_token, "refresh_token": refresh_token},
+            handle,
+            indent=2,
+        )
+        handle.write("\n")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="readyhome",
+        description="CLI client for WWZ readyhome+ EV chargers",
+    )
+    parser.add_argument(
+        "--username",
+        default=os.environ.get("READYHOME_USERNAME"),
+        help="Account email/username (or READYHOME_USERNAME env var)",
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("READYHOME_PASSWORD"),
+        help="Account password (or READYHOME_PASSWORD env var)",
+    )
+    parser.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="Optional JSON file to load/persist session and refresh tokens (mode 0600)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Output JSON instead of human-readable text",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    status_p = subparsers.add_parser("status", help="Show connector and active session status")
+    status_grp = status_p.add_mutually_exclusive_group(required=True)
+    status_grp.add_argument("--connector-id", help="Internal connector ID")
+    status_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
+
+    subparsers.add_parser("sessions", help="List currently active charging sessions")
+
+    cards_p = subparsers.add_parser("cards", help="List available payment cards/tags")
+    cards_grp = cards_p.add_mutually_exclusive_group(required=False)
+    cards_grp.add_argument("--connector-id", help="Filter cards for a connector ID")
+    cards_grp.add_argument("--evse-id", help="Filter cards for an EVSE-ID or QR code")
+
+    start_p = subparsers.add_parser("start", help="Start charging on a known connector/EVSE-ID")
+    start_grp = start_p.add_mutually_exclusive_group(required=True)
+    start_grp.add_argument("--connector-id", help="Internal connector ID")
+    start_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
+    start_p.add_argument("--tag-id", help="Payment tagId (defaults to first active non-preauth card)")
+    start_p.add_argument("--no-wait", action="store_true", help="Return immediately after starting")
+    start_p.add_argument("--timeout", type=float, default=60.0, help="Polling timeout in seconds")
+    start_p.add_argument(
+        "--poll-interval",
+        type=float,
+        default=2.0,
+        help="Polling interval in seconds",
+    )
+
+    stop_p = subparsers.add_parser("stop", help="Stop an active charging session")
+    stop_grp = stop_p.add_mutually_exclusive_group(required=True)
+    stop_grp.add_argument("--charge-log-id", help="Active ChargeLog ID to stop")
+    stop_grp.add_argument("--connector-id", help="Stop active session on connector ID")
+    stop_grp.add_argument("--evse-id", help="Stop active session on EVSE-ID or QR code")
+    stop_grp.add_argument("--all", action="store_true", help="Stop all active sessions")
+
+    return parser
+
+
+def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> None:
+    if client.session_token:
+        return
+    if args.username and args.password:
+        tokens = client.login(args.username, args.password)
+        _save_tokens(args.token_file, tokens)
+        return
+    raise ReadyHomeError(
+        "Authentication required: provide --username/--password (or READYHOME_USERNAME/"
+        "READYHOME_PASSWORD) or a --token-file containing an existing session."
+    )
+
+
+def _print_result(result: Any, *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(_serialize(result), indent=2))
+        return
+
+    if hasattr(result, "connector") and hasattr(result, "active_session"):
+        conn = result.connector
+        print(f"Connector: {conn.evse_id or conn.id} (id={conn.id})")
+        print(f"Status:    {conn.status}")
+        if result.active_session:
+            s = result.active_session
+            print(
+                f"Session:   id={s.id} status={s.status} "
+                f"energy={s.energy_consumption} start={s.date_start}"
+            )
+        else:
+            print("Session:   none")
+        return
+
+    if isinstance(result, list):
+        if not result:
+            print("No items found.")
+            return
+        for item in result:
+            print(item)
+        return
+
+    print(result)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point for the `readyhome` CLI."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        session_token, refresh_token = _load_tokens(args.token_file)
+        with ReadyHomeClient(
+            session_token=session_token,
+            refresh_token=refresh_token,
+        ) as client:
+            _ensure_authenticated(client, args)
+
+            if args.command == "status":
+                result: Any = client.get_charger_status(
+                    connector_id=args.connector_id,
+                    evse_id=args.evse_id,
+                )
+            elif args.command == "sessions":
+                result = client.get_active_sessions()
+            elif args.command == "cards":
+                if args.connector_id:
+                    result = client.get_available_cards(args.connector_id)
+                elif args.evse_id:
+                    connector = client.get_connector_by_evse_id(args.evse_id)
+                    result = client.get_available_cards(connector.id)
+                else:
+                    result = client.get_cards()
+            elif args.command == "start":
+                result = client.start_charging(
+                    connector_id=args.connector_id,
+                    evse_id=args.evse_id,
+                    tag_id=args.tag_id,
+                    wait=not args.no_wait,
+                    poll_interval=args.poll_interval,
+                    timeout=args.timeout,
+                )
+            elif args.command == "stop":
+                if args.charge_log_id:
+                    result = client.stop_charging(args.charge_log_id)
+                elif args.all:
+                    result = client.stop_charger()
+                else:
+                    result = client.stop_charger(
+                        connector_id=args.connector_id,
+                        evse_id=args.evse_id,
+                    )
+            else:
+                parser.error(f"Unknown command: {args.command}")
+                return 2
+
+            if (client.session_token, client.refresh_token) != (session_token, refresh_token):
+                _save_tokens(args.token_file, (client.session_token, client.refresh_token))
+
+            _print_result(result, as_json=args.as_json)
+            return 0
+    except ReadyHomeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
