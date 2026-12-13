@@ -69,15 +69,33 @@ def _save_tokens(token_file: Path | None, client: ReadyHomeClient) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="readyhome",
-        description="CLI client for WWZ readyhome+ EV chargers",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "CLI client for WWZ readyhome+ (be.ENERGISED) EV chargers.\n\n"
+            "Global options must be placed before <command>. Session tokens are stored\n"
+            "in --token-file (default: ./.readyhome.json, mode 0600) with user and\n"
+            "anonymous tokens kept side by side."
+        ),
+        epilog=(
+            "examples:\n"
+            "  readyhome login\n"
+            '  readyhome connector --evse-id "CH*WWZ*E123456"\n'
+            '  readyhome status --evse-id "https://qr.wwz.ch/CH*WWZ*E123456"\n'
+            "  readyhome sessions --status started\n"
+            '  readyhome start --evse-id "CH*WWZ*E123456"\n'
+            "  readyhome stop --all\n\n"
+            "Run 'readyhome <command> --help' for details on a specific command."
+        ),
     )
     parser.add_argument(
         "--username",
+        metavar="USER",
         default=os.environ.get("READYHOME_USERNAME"),
         help="Account email/username (or READYHOME_USERNAME env var)",
     )
     parser.add_argument(
         "--password",
+        metavar="PASS",
         default=os.environ.get("READYHOME_PASSWORD"),
         help="Account password (or READYHOME_PASSWORD env var)",
     )
@@ -88,6 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--token-file",
+        metavar="PATH",
         type=Path,
         default=Path(os.environ.get("READYHOME_TOKEN_FILE") or DEFAULT_TOKEN_FILE),
         help=(
@@ -108,19 +127,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Log raw HTTP requests and responses to stderr",
     )
 
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(
+        dest="command",
+        required=True,
+        title="commands",
+        metavar="<command>",
+    )
 
     login_p = subparsers.add_parser(
         "login",
-        help="Log in and save session tokens to the token file",
+        help="Sign in (user or --anonymous) and save session tokens",
+        description=(
+            "Authenticate with WWZ readyhome+ and save tokens to --token-file (mode 0600). "
+            "Prompts interactively when --username or --password is omitted; use --anonymous "
+            "to acquire an anonymous (ANYM) session without user credentials."
+        ),
     )
     login_p.add_argument(
         "--username",
+        metavar="USER",
         default=argparse.SUPPRESS,
         help="Account email/username (or READYHOME_USERNAME env var)",
     )
     login_p.add_argument(
         "--password",
+        metavar="PASS",
         default=argparse.SUPPRESS,
         help="Account password (or READYHOME_PASSWORD env var)",
     )
@@ -138,20 +169,44 @@ def _build_parser() -> argparse.ArgumentParser:
 
     connector_p = subparsers.add_parser(
         "connector",
-        help="Show connector details and status (anonymous auth only)",
+        help="Inspect connector specs and live status (anon auth)",
+        description=(
+            "Fetch connector specifications, charge-point details, and live availability "
+            "by internal connector ID, EVSE-ID, or scanned QR URL. Uses anonymous auth only "
+            "(auto-acquires an anonymous token if needed)."
+        ),
     )
     connector_grp = connector_p.add_mutually_exclusive_group(required=True)
-    connector_grp.add_argument("--connector-id", help="Internal connector ID")
-    connector_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
+    connector_grp.add_argument("--connector-id", metavar="ID", help="Internal connector ID")
+    connector_grp.add_argument(
+        "--evse-id",
+        metavar="EVSE_OR_QR",
+        help="EVSE-ID or scanned QR code text/URL",
+    )
 
-    status_p = subparsers.add_parser("status", help="Show connector and active session status")
+    status_p = subparsers.add_parser(
+        "status",
+        help="Show connector status and active session (user auth)",
+        description=(
+            "Fetch connector details alongside any active charging session for that connector. "
+            "Requires user authentication for active session lookup."
+        ),
+    )
     status_grp = status_p.add_mutually_exclusive_group(required=True)
-    status_grp.add_argument("--connector-id", help="Internal connector ID")
-    status_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
+    status_grp.add_argument("--connector-id", metavar="ID", help="Internal connector ID")
+    status_grp.add_argument(
+        "--evse-id",
+        metavar="EVSE_OR_QR",
+        help="EVSE-ID or scanned QR code text/URL",
+    )
 
     sessions_p = subparsers.add_parser(
         "sessions",
-        help="List charging sessions (active and history)",
+        help="List active and past charging sessions (user auth)",
+        description=(
+            "List your charging sessions (active and historical), with energy consumption "
+            "and cost when available. Requires user authentication."
+        ),
     )
     sessions_p.add_argument(
         "--status",
@@ -161,41 +216,93 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sessions_p.add_argument(
         "--limit",
+        metavar="N",
         type=int,
         default=50,
         help="Maximum number of sessions to return (default: 50)",
     )
     sessions_p.add_argument(
         "--offset",
+        metavar="N",
         type=int,
         default=0,
         help="Pagination offset (default: 0)",
     )
 
-    cards_p = subparsers.add_parser("cards", help="List available payment cards/tags")
+    cards_p = subparsers.add_parser(
+        "cards",
+        help="List active payment cards and RFID tags (user auth)",
+        description=(
+            "List active, non-expired payment cards and RFID tags available on your account, "
+            "optionally filtered to a specific connector or EVSE-ID. Requires user authentication."
+        ),
+    )
     cards_grp = cards_p.add_mutually_exclusive_group(required=False)
-    cards_grp.add_argument("--connector-id", help="Filter cards for a connector ID")
-    cards_grp.add_argument("--evse-id", help="Filter cards for an EVSE-ID or QR code")
-
-    start_p = subparsers.add_parser("start", help="Start charging on a known connector/EVSE-ID")
-    start_grp = start_p.add_mutually_exclusive_group(required=True)
-    start_grp.add_argument("--connector-id", help="Internal connector ID")
-    start_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
-    start_p.add_argument("--tag-id", help="Payment tagId (defaults to first active non-preauth card)")
-    start_p.add_argument("--no-wait", action="store_true", help="Return immediately after starting")
-    start_p.add_argument("--timeout", type=float, default=60.0, help="Polling timeout in seconds")
-    start_p.add_argument(
-        "--poll-interval",
-        type=float,
-        default=2.0,
-        help="Polling interval in seconds",
+    cards_grp.add_argument("--connector-id", metavar="ID", help="Filter cards for a connector ID")
+    cards_grp.add_argument(
+        "--evse-id",
+        metavar="EVSE_OR_QR",
+        help="Filter cards for an EVSE-ID or QR code",
     )
 
-    stop_p = subparsers.add_parser("stop", help="Stop an active charging session")
+    start_p = subparsers.add_parser(
+        "start",
+        help="Start charging on a connector or EVSE-ID (user auth)",
+        description=(
+            "Start a charging session on a known connector ID, EVSE-ID, or scanned QR URL. "
+            "Automatically picks the first active non-preauth payment tag unless --tag-id is "
+            "given, and polls until charging starts unless --no-wait is set. Requires user "
+            "authentication."
+        ),
+    )
+    start_grp = start_p.add_mutually_exclusive_group(required=True)
+    start_grp.add_argument("--connector-id", metavar="ID", help="Internal connector ID")
+    start_grp.add_argument(
+        "--evse-id",
+        metavar="EVSE_OR_QR",
+        help="EVSE-ID or scanned QR code text/URL",
+    )
+    start_p.add_argument(
+        "--tag-id",
+        metavar="TAG_ID",
+        help="Payment tagId (defaults to first active non-preauth card)",
+    )
+    start_p.add_argument("--no-wait", action="store_true", help="Return immediately after starting")
+    start_p.add_argument(
+        "--timeout",
+        metavar="SECONDS",
+        type=float,
+        default=60.0,
+        help="Polling timeout in seconds (default: 60.0s)",
+    )
+    start_p.add_argument(
+        "--poll-interval",
+        metavar="SECONDS",
+        type=float,
+        default=2.0,
+        help="Polling interval in seconds (default: 2.0s)",
+    )
+
+    stop_p = subparsers.add_parser(
+        "stop",
+        help="Stop active session(s) by ID or charger (user auth)",
+        description=(
+            "Stop an active charging session by ChargeLog ID, connector ID, EVSE-ID/QR URL, "
+            "or --all active sessions. Requires user authentication."
+        ),
+    )
     stop_grp = stop_p.add_mutually_exclusive_group(required=True)
-    stop_grp.add_argument("--charge-log-id", help="Active ChargeLog ID to stop")
-    stop_grp.add_argument("--connector-id", help="Stop active session on connector ID")
-    stop_grp.add_argument("--evse-id", help="Stop active session on EVSE-ID or QR code")
+    stop_grp.add_argument("--charge-log-id", metavar="ID", help="Active ChargeLog ID to stop")
+    stop_grp.add_argument(
+        "--connector-id",
+        metavar="ID",
+        help="Stop active session on connector ID",
+    )
+    stop_grp.add_argument(
+        "--evse-id",
+        metavar="EVSE_OR_QR",
+        help="Stop active session on EVSE-ID or QR code",
+    )
     stop_grp.add_argument("--all", action="store_true", help="Stop all active sessions")
 
     return parser

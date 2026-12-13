@@ -649,9 +649,43 @@ class TestReadyHomeClient(unittest.TestCase):
 
 class TestCli(unittest.TestCase):
     def test_cli_help(self) -> None:
-        with self.assertRaises(SystemExit) as ctx:
+        expected_commands = ["login", "connector", "status", "sessions", "cards", "start", "stop"]
+        stdout = io.StringIO()
+        with (
+            patch.dict(os.environ, {"COLUMNS": "80"}),
+            contextlib.redirect_stdout(stdout),
+            self.assertRaises(SystemExit) as ctx,
+        ):
             cli.main(["--help"])
         self.assertEqual(ctx.exception.code, 0)
+
+        help_text = stdout.getvalue()
+        self.assertIn("commands:", help_text)
+        self.assertIn("examples:", help_text)
+
+        lines = help_text.splitlines()
+        cmd_start = lines.index("commands:") + 1
+        cmd_end = lines.index("", cmd_start)
+        cmd_section = lines[cmd_start:cmd_end]
+        self.assertEqual(cmd_section[0].strip(), "<command>")
+        cmd_lines = cmd_section[1:]
+        self.assertEqual(len(cmd_lines), len(expected_commands))
+        for cmd, line in zip(expected_commands, cmd_lines, strict=True):
+            self.assertTrue(line.startswith(f"    {cmd} "), f"Unexpected command line: {line!r}")
+            self.assertTrue(line.split(None, 1)[1].strip(), f"Empty description for {cmd}: {line!r}")
+
+        for cmd in expected_commands:
+            sub_out = io.StringIO()
+            with (
+                patch.dict(os.environ, {"COLUMNS": "80"}),
+                contextlib.redirect_stdout(sub_out),
+                self.assertRaises(SystemExit) as sub_ctx,
+            ):
+                cli.main([cmd, "--help"])
+            self.assertEqual(sub_ctx.exception.code, 0)
+            sub_text = sub_out.getvalue()
+            before_options = sub_text.split("options:", 1)[0]
+            self.assertGreater(len(before_options.strip().splitlines()), 2)
 
     def test_cli_login_token_file_permissions_and_status_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
