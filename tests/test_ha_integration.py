@@ -158,6 +158,20 @@ def _install_ha_stubs() -> None:
 
     ha_storage.Store = Store
 
+    ha_selector = make_mod("homeassistant.helpers.selector")
+
+    class TextSelectorConfig:
+        def __init__(self, *, multiple: bool = False, multiline: bool = False) -> None:
+            self.multiple = multiple
+            self.multiline = multiline
+
+    class TextSelector:
+        def __init__(self, config: TextSelectorConfig | None = None) -> None:
+            self.config = config or TextSelectorConfig()
+
+    ha_selector.TextSelector = TextSelector
+    ha_selector.TextSelectorConfig = TextSelectorConfig
+
     ha_comp = make_mod("homeassistant.components")
     ha_sensor = make_mod("homeassistant.components.sensor")
 
@@ -325,17 +339,28 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             ConnectorNotFoundError,
             ReadyHomeError,
         )
-        from custom_components.readyhome.config_flow import ReadyHomeConfigFlow
+        from custom_components.readyhome.config_flow import (
+            ReadyHomeConfigFlow,
+            parse_connector_inputs,
+        )
         from custom_components.readyhome.const import CONF_CONNECTORS, CONF_SCAN_INTERVAL
 
         flow = ReadyHomeConfigFlow()
         flow.hass = HomeAssistant()
 
+        parsed_list = parse_connector_inputs(
+            ["https://qr.wwz.ch/CH*WWZ*E1001", "CH*WWZ*E1002, uuid-123", "CH*WWZ*E1002"]
+        )
+        self.assertEqual(
+            parsed_list,
+            ["https://qr.wwz.ch/CH*WWZ*E1001", "CH*WWZ*E1002", "uuid-123"],
+        )
+
         res_initial = asyncio.run(flow.async_step_user(None))
         self.assertEqual(res_initial["type"], "form")
         self.assertEqual(res_initial["step_id"], "user")
 
-        res_empty = asyncio.run(flow.async_step_user({CONF_CONNECTORS: "  ", CONF_SCAN_INTERVAL: 60}))
+        res_empty = asyncio.run(flow.async_step_user({CONF_CONNECTORS: [], CONF_SCAN_INTERVAL: 60}))
         self.assertEqual(res_empty["errors"], {"base": "no_connectors"})
 
         with patch(
@@ -343,7 +368,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             side_effect=ConnectorNotFoundError("missing"),
         ):
             res_missing = asyncio.run(
-                flow.async_step_user({CONF_CONNECTORS: "CH*WWZ*E999", CONF_SCAN_INTERVAL: 60})
+                flow.async_step_user({CONF_CONNECTORS: ["CH*WWZ*E999"], CONF_SCAN_INTERVAL: 60})
             )
         self.assertEqual(res_missing["errors"], {"base": "connector_not_found"})
 
@@ -352,7 +377,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             side_effect=ReadyHomeError("network"),
         ):
             res_err = asyncio.run(
-                flow.async_step_user({CONF_CONNECTORS: "CH*WWZ*E1001", CONF_SCAN_INTERVAL: 60})
+                flow.async_step_user({CONF_CONNECTORS: ["CH*WWZ*E1001"], CONF_SCAN_INTERVAL: 60})
             )
         self.assertEqual(res_err["errors"], {"base": "cannot_connect"})
 
@@ -370,7 +395,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             return_value=(resolved, "anon-sess", "anon-ref"),
         ):
             res_ok = asyncio.run(
-                flow.async_step_user({CONF_CONNECTORS: "CH*WWZ*E1001", CONF_SCAN_INTERVAL: 30})
+                flow.async_step_user({CONF_CONNECTORS: ["CH*WWZ*E1001"], CONF_SCAN_INTERVAL: 30})
             )
         self.assertEqual(res_ok["type"], "create_entry")
         self.assertEqual(res_ok["title"], "CH*WWZ*E1001")
@@ -394,13 +419,15 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         opt_form = asyncio.run(opt_flow.async_step_init(None))
         self.assertEqual(opt_form["type"], "form")
         self.assertEqual(opt_form["step_id"], "init")
+        conn_marker = next(iter(opt_form["data_schema"]))
+        self.assertEqual(conn_marker.default, ["CH*WWZ*E1001"])
 
         with patch(
             "custom_components.readyhome.config_flow.resolve_connectors",
             return_value=(resolved, "anon-sess", "anon-ref"),
         ) as mock_resolve:
             opt_ok = asyncio.run(
-                opt_flow.async_step_init({CONF_CONNECTORS: "CH*WWZ*E1001", CONF_SCAN_INTERVAL: 45})
+                opt_flow.async_step_init({CONF_CONNECTORS: ["CH*WWZ*E1001"], CONF_SCAN_INTERVAL: 45})
             )
         self.assertEqual(opt_ok["type"], "create_entry")
         self.assertEqual(opt_ok["data"][CONF_SCAN_INTERVAL], 45)

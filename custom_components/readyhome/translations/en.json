@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "WWZ readyhome+ Connectors",
-        "description": "Enter one or more EVSE-IDs, QR code URLs, or internal connector IDs to monitor (comma- or newline-separated). Uses anonymous API access; no account login is required.",
+        "description": "Add one or more EVSE-IDs, QR code URLs, or internal connector IDs to monitor. Uses anonymous API access; no account login is required.",
         "data": {
           "connectors": "Connectors (EVSE-ID, QR URL, or ID)",
           "scan_interval": "Polling interval (seconds)"
@@ -21,7 +21,7 @@
     "step": {
       "init": {
         "title": "Configure WWZ readyhome+ Connectors",
-        "description": "Update the monitored connectors (comma- or newline-separated) or polling interval.",
+        "description": "Add or remove monitored connectors or change the polling interval.",
         "data": {
           "connectors": "Connectors (EVSE-ID, QR URL, or ID)",
           "scan_interval": "Polling interval (seconds)"

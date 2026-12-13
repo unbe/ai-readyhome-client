@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import requests
@@ -15,6 +16,7 @@ try:
 except ImportError:
     from homeassistant.data_entry_flow import FlowResult as ConfigFlowResult  # type: ignore[assignment]
 from homeassistant.core import callback
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 
 from ._vendor.pyreadyhome import (
     Connector,
@@ -38,15 +40,17 @@ from .token_store import async_load_anon_tokens, async_save_anon_tokens, client_
 _LOGGER = logging.getLogger(__name__)
 
 
-def parse_connector_inputs(raw: str) -> list[str]:
-    """Split comma-, semicolon-, or newline-separated connector identifiers."""
+def parse_connector_inputs(raw: str | Sequence[str]) -> list[str]:
+    """Normalize a list or delimited string of connector identifiers."""
+    raw_items = [raw] if isinstance(raw, str) else list(raw)
     items: list[str] = []
     seen: set[str] = set()
-    for part in re.split(r"[\s,;]+", raw.strip()):
-        cleaned = part.strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            items.append(cleaned)
+    for entry in raw_items:
+        for part in re.split(r"[\s,;]+", str(entry).strip()):
+            cleaned = part.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                items.append(cleaned)
     return items
 
 
@@ -126,10 +130,16 @@ async def _async_resolve_with_store(
     return connectors
 
 
-def _build_schema(default_connectors: str = "", default_interval: int = DEFAULT_SCAN_INTERVAL) -> vol.Schema:
+def _build_schema(
+    default_connectors: list[str] | None = None,
+    default_interval: int = DEFAULT_SCAN_INTERVAL,
+) -> vol.Schema:
     return vol.Schema(
         {
-            vol.Required(CONF_CONNECTORS, default=default_connectors): str,
+            vol.Required(
+                CONF_CONNECTORS,
+                default=default_connectors or [],
+            ): TextSelector(TextSelectorConfig(multiple=True)),
             vol.Required(CONF_SCAN_INTERVAL, default=default_interval): vol.All(
                 vol.Coerce(int),
                 vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
@@ -150,7 +160,7 @@ class ReadyHomeConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            items = parse_connector_inputs(user_input.get(CONF_CONNECTORS, ""))
+            items = parse_connector_inputs(user_input.get(CONF_CONNECTORS, []))
             scan_interval = int(user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
             if not items:
                 errors["base"] = "no_connectors"
@@ -178,7 +188,9 @@ class ReadyHomeConfigFlow(ConfigFlow, domain=DOMAIN):
                         },
                     )
 
-        default_connectors = user_input.get(CONF_CONNECTORS, "") if user_input else ""
+        default_connectors = (
+            parse_connector_inputs(user_input.get(CONF_CONNECTORS, [])) if user_input else []
+        )
         default_interval = (
             user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
             if user_input
@@ -214,7 +226,7 @@ class ReadyHomeOptionsFlow(OptionsFlow):
         )
 
         if user_input is not None:
-            items = parse_connector_inputs(user_input.get(CONF_CONNECTORS, ""))
+            items = parse_connector_inputs(user_input.get(CONF_CONNECTORS, []))
             scan_interval = int(user_input.get(CONF_SCAN_INTERVAL, current_interval))
             if not items:
                 errors["base"] = "no_connectors"
@@ -238,9 +250,9 @@ class ReadyHomeOptionsFlow(OptionsFlow):
                     )
 
         default_connectors = (
-            user_input.get(CONF_CONNECTORS, "")
+            parse_connector_inputs(user_input.get(CONF_CONNECTORS, []))
             if user_input is not None
-            else "\n".join(c.get("evse_id") or c["id"] for c in current_connectors)
+            else [c.get("evse_id") or c["id"] for c in current_connectors]
         )
         default_interval = (
             user_input.get(CONF_SCAN_INTERVAL, current_interval)
