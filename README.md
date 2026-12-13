@@ -74,8 +74,10 @@ You can target a known charger using either:
 Global options must come **before** the subcommand (`login` also accepts `--username`, `--password`, and `--ask-password` after the subcommand):
 
 ```text
-uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-file PATH] [--json] <command> ...
+uv run readyhome [--username USER] [--password PASS] [--ask-password] [--token-file PATH] [--json] [-v] <command> ...
 ```
+
+Pass `-v` / `--verbose` before the subcommand to log raw HTTP requests and responses to `stderr` (leaving `--json` output on `stdout` clean).
 
 ### Log in
 

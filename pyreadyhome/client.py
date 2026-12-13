@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import time
+from collections.abc import Mapping
 from enum import Enum
 from typing import Any
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 from . import queries
 from .config import (
@@ -128,12 +133,35 @@ class ReadyHomeClient:
         if operation_name:
             payload["operationName"] = operation_name
 
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                ">>> POST %s\nHeaders: %s\nBody: %s",
+                self.api_url,
+                json.dumps(headers, ensure_ascii=False),
+                json.dumps(payload, ensure_ascii=False),
+            )
+
         response = self._session.post(
             self.api_url,
             json=payload,
             headers=headers,
             timeout=self.timeout,
         )
+
+        if logger.isEnabledFor(logging.DEBUG):
+            raw_headers = getattr(response, "headers", None)
+            resp_headers = (
+                json.dumps(dict(raw_headers), ensure_ascii=False)
+                if isinstance(raw_headers, Mapping)
+                else "{}"
+            )
+            logger.debug(
+                "<<< HTTP %s %s\nHeaders: %s\nBody: %s",
+                response.status_code,
+                self.api_url,
+                resp_headers,
+                response.text,
+            )
 
         if response.status_code == 401 and allow_refresh and auth_token is None:
             if auth is AuthScope.USER and self.refresh_token:

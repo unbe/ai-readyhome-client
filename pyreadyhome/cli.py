@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
+import logging
 import os
 import sys
+from collections.abc import Iterator
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -97,6 +100,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="as_json",
         help="Output JSON instead of human-readable text",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Log raw HTTP requests and responses to stderr",
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -303,11 +312,39 @@ def _print_result(result: Any, *, as_json: bool) -> None:
     print(result)
 
 
+@contextlib.contextmanager
+def _verbose_logging(enabled: bool) -> Iterator[None]:
+    """Attach a temporary stderr debug handler for `pyreadyhome` when enabled."""
+    if not enabled:
+        yield
+        return
+
+    pkg_logger = logging.getLogger("pyreadyhome")
+    prev_level = pkg_logger.level
+    prev_propagate = pkg_logger.propagate
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setLevel(logging.DEBUG)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    pkg_logger.addHandler(handler)
+    pkg_logger.setLevel(logging.DEBUG)
+    pkg_logger.propagate = False
+    try:
+        yield
+    finally:
+        pkg_logger.removeHandler(handler)
+        pkg_logger.setLevel(prev_level)
+        pkg_logger.propagate = prev_propagate
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the `readyhome` CLI."""
     parser = _build_parser()
     args = parser.parse_args(argv)
+    with _verbose_logging(args.verbose):
+        return _execute_command(args)
 
+
+def _execute_command(args: argparse.Namespace) -> int:
     try:
         session_token, refresh_token, anon_session_token, anon_refresh_token = _load_tokens(
             args.token_file

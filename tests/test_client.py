@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -618,6 +619,33 @@ class TestReadyHomeClient(unittest.TestCase):
         with self.assertRaises(ChargingStopError):
             self.client.stop_charger()
 
+    def test_client_debug_logging_logs_raw_request_and_response(self) -> None:
+        self.client.anon_session_token = "anon-sess"
+        raw_payload = {
+            "data": {
+                "connector": {
+                    "id": "conn-1",
+                    "label": "1",
+                    "status": {"simple": "Available"},
+                }
+            }
+        }
+        resp = _mock_response(200, raw_payload, text=json.dumps(raw_payload))
+        resp.headers = {"Content-Type": "application/json"}
+        self.mock_session.post.return_value = resp
+
+        with self.assertLogs("pyreadyhome.client", level="DEBUG") as cm:
+            connector = self.client.get_connector("conn-1")
+
+        self.assertEqual(connector.id, "conn-1")
+        logs = "\n".join(cm.output)
+        self.assertIn(">>> POST", logs)
+        self.assertIn("connectorById", logs)
+        self.assertIn('"conn-1"', logs)
+        self.assertIn("<<< HTTP 200", logs)
+        self.assertIn('"Content-Type": "application/json"', logs)
+        self.assertIn(resp.text, logs)
+
 
 class TestCli(unittest.TestCase):
     def test_cli_help(self) -> None:
@@ -1165,6 +1193,54 @@ class TestCli(unittest.TestCase):
                     "anon_refresh_token": "auto-anon-ref",
                 },
             )
+
+    def test_cli_verbose_logs_to_stderr_without_breaking_json_stdout(self) -> None:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("READYHOME_USERNAME", "READYHOME_PASSWORD", "READYHOME_TOKEN_FILE")
+        }
+        raw_payload = {
+            "data": {
+                "connector": {
+                    "id": "conn-1",
+                    "label": "1",
+                    "status": {"simple": "Available"},
+                }
+            }
+        }
+        resp = _mock_response(200, raw_payload, text=json.dumps(raw_payload))
+        resp.headers = {"Content-Type": "application/json"}
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch.dict(os.environ, env, clear=True),
+            patch("requests.Session.post", return_value=resp),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            Path(".readyhome.json").write_text(
+                json.dumps(
+                    {
+                        "anon_session_token": "anon-sess",
+                        "anon_refresh_token": "anon-ref",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code = cli.main(["-v", "--json", "connector", "--connector-id", "conn-1"])
+
+        self.assertEqual(code, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["id"], "conn-1")
+        err = stderr.getvalue()
+        self.assertIn(">>> POST", err)
+        self.assertIn("<<< HTTP 200", err)
+        self.assertIn(resp.text, err)
+        self.assertEqual(logging.getLogger("pyreadyhome").handlers, [])
 
 
 if __name__ == "__main__":
