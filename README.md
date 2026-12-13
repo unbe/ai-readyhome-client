@@ -217,3 +217,9 @@ uv run python -m unittest discover -s tests -v
 ## Architecture & API Reference
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full reverse-engineered protocol specification, including all endpoints, WWZ feature flags, all 59 GraphQL operations, object/fragment schemas, input types, enums, and `pyreadyhome` client coverage.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE). Provided as-is, without warranty of any kind.

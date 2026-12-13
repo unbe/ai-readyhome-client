@@ -7,6 +7,7 @@ name = "pyreadyhome"
 dynamic = ["version"]
 description = "Python client for WWZ readyhome+ (be.ENERGISED / has.to.be GraphQL API)"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "requests>=2.28",
