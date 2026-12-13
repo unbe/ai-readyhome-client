@@ -253,7 +253,13 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         self.assertTrue(hacs["render_readme"])
 
         ha_dir = Path(__file__).resolve().parent.parent / "custom_components" / "readyhome"
-        for icon_rel in ("icon.png", "brand/icon.png", "brand/icon@2x.png"):
+        for icon_rel in (
+            "icon.png",
+            "brand/icon.png",
+            "brand/icon@2x.png",
+            "brand/logo.png",
+            "brand/logo@2x.png",
+        ):
             icon_path = ha_dir / icon_rel
             self.assertTrue(icon_path.exists(), f"Missing {icon_rel}")
             self.assertEqual(icon_path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
