@@ -8,6 +8,7 @@ from pyreadyhome import ReadyHomeClient
 
 from .const import CONF_CONNECTORS, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, PLATFORMS
 from .coordinator import ReadyHomeDataUpdateCoordinator
+from .token_store import async_load_anon_tokens
 
 type ReadyHomeConfigEntry = ConfigEntry[ReadyHomeDataUpdateCoordinator]
 
@@ -23,8 +24,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ReadyHomeConfigEntry) ->
         CONF_SCAN_INTERVAL,
         entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
     )
+    anon_session_token, anon_refresh_token = await async_load_anon_tokens(hass)
 
-    client = ReadyHomeClient()
+    client = ReadyHomeClient(
+        anon_session_token=anon_session_token,
+        anon_refresh_token=anon_refresh_token,
+    )
     coordinator = ReadyHomeDataUpdateCoordinator(
         hass,
         client=client,

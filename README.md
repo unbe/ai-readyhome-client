@@ -190,7 +190,7 @@ A Home Assistant custom integration lives under `custom_components/readyhome/` (
 
 1. Copy `custom_components/readyhome` into your Home Assistant `config/custom_components/` directory (or install from this repository).
 2. Restart Home Assistant, go to **Settings → Devices & services → Add integration**, and search for **WWZ readyhome+**.
-3. Enter one or more EVSE-IDs, QR URLs, or internal connector IDs (comma- or newline-separated) and the polling interval (default `60` seconds).
+3. Enter one or more EVSE-IDs, QR URLs, or internal connector IDs (comma- or newline-separated) and the polling interval (default `120` seconds).
 
 ---
 

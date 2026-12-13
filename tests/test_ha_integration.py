@@ -52,6 +52,9 @@ def _install_ha_stubs() -> None:
     ha_core = make_mod("homeassistant.core")
 
     class HomeAssistant:
+        def __init__(self) -> None:
+            self._storage: dict[str, Any] = {}
+
         async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
             return func(*args)
 
@@ -139,6 +142,25 @@ def _install_ha_stubs() -> None:
     ha_ep = make_mod("homeassistant.helpers.entity_platform")
     ha_ep.AddEntitiesCallback = Any
 
+    ha_storage = make_mod("homeassistant.helpers.storage")
+
+    class Store:
+        def __init__(self, hass: Any, version: int, key: str) -> None:
+            self.hass = hass
+            self.version = version
+            self.key = key
+
+        def __class_getitem__(cls, item: Any) -> type[Store]:
+            return cls
+
+        async def async_load(self) -> Any:
+            return self.hass._storage.get(self.key)
+
+        async def async_save(self, data: Any) -> None:
+            self.hass._storage[self.key] = data
+
+    ha_storage.Store = Store
+
     ha_comp = make_mod("homeassistant.components")
     ha_sensor = make_mod("homeassistant.components.sensor")
 
@@ -186,6 +208,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             CONNECTOR_STATUS_OPTIONS,
             DEFAULT_SCAN_INTERVAL,
             DOMAIN,
+            MIN_SCAN_INTERVAL,
             PLATFORMS,
         )
 
@@ -200,7 +223,8 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         self.assertTrue(manifest["config_flow"])
         self.assertEqual(manifest["iot_class"], "cloud_polling")
         self.assertEqual(PLATFORMS, ["sensor"])
-        self.assertEqual(DEFAULT_SCAN_INTERVAL, 60)
+        self.assertEqual(DEFAULT_SCAN_INTERVAL, 120)
+        self.assertEqual(MIN_SCAN_INTERVAL, 10)
         self.assertIn("Available", CONNECTOR_STATUS_OPTIONS)
 
     def test_parse_and_resolve_connectors(self) -> None:
@@ -217,24 +241,38 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             ["https://qr.wwz.ch/CH*WWZ*E1001", "CH*WWZ*E1002", "uuid-123"],
         )
 
+        sibling_c1 = Connector(id="conn-1", label="1", evse_id="CH*WWZ*E1001", status="Available")
+        sibling_c1b = Connector(id="conn-1b", label="2", evse_id="CH*WWZ*E1002", status="Occupied")
         c1 = Connector(
             id="conn-1",
             label="1",
             evse_id="CH*WWZ*E1001",
             status="Available",
-            cp=ChargingPoint(id="cp-1", public_name="Garage 1"),
+            cp=ChargingPoint(
+                id="cp-1",
+                public_name="Garage 1",
+                connectors=(sibling_c1, sibling_c1b),
+            ),
         )
         c2 = Connector(id="uuid-123", label="2", evse_id=None, status="Occupied")
 
         with patch("custom_components.readyhome.config_flow.ReadyHomeClient") as mock_cls:
             client = mock_cls.return_value.__enter__.return_value
+            client.anon_session_token = "anon-s"
+            client.anon_refresh_token = "anon-r"
             client.get_connector_by_evse_id.return_value = c1
             client.get_connector.return_value = c2
 
-            resolved = resolve_connectors(["https://qr.wwz.ch/CH*WWZ*E1001", "uuid-123"])
+            resolved, new_sess, new_ref = resolve_connectors(
+                ["https://qr.wwz.ch/CH*WWZ*E1001", "CH*WWZ*E1002", "uuid-123"],
+                anon_session_token="prev-s",
+                anon_refresh_token="prev-r",
+            )
 
+        mock_cls.assert_called_once_with(anon_session_token="prev-s", anon_refresh_token="prev-r")
         client.get_connector_by_evse_id.assert_called_once_with("https://qr.wwz.ch/CH*WWZ*E1001")
         client.get_connector.assert_called_once_with("uuid-123")
+        self.assertEqual((new_sess, new_ref), ("anon-s", "anon-r"))
         self.assertEqual(
             resolved,
             [
@@ -242,6 +280,13 @@ class TestHomeAssistantIntegration(unittest.TestCase):
                     "id": "conn-1",
                     "evse_id": "CH*WWZ*E1001",
                     "label": "1",
+                    "cp_id": "cp-1",
+                    "cp_name": "Garage 1",
+                },
+                {
+                    "id": "conn-1b",
+                    "evse_id": "CH*WWZ*E1002",
+                    "label": "2",
                     "cp_id": "cp-1",
                     "cp_name": "Garage 1",
                 },
@@ -299,7 +344,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         ]
         with patch(
             "custom_components.readyhome.config_flow.resolve_connectors",
-            return_value=resolved,
+            return_value=(resolved, "anon-sess", "anon-ref"),
         ):
             res_ok = asyncio.run(
                 flow.async_step_user({CONF_CONNECTORS: "CH*WWZ*E1001", CONF_SCAN_INTERVAL: 30})
@@ -310,6 +355,10 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             res_ok["data"],
             {CONF_CONNECTORS: resolved, CONF_SCAN_INTERVAL: 30},
         )
+        self.assertEqual(
+            flow.hass._storage["readyhome.anon_tokens"],
+            {"anon_session_token": "anon-sess", "anon_refresh_token": "anon-ref"},
+        )
 
         # Options flow
         entry = MagicMock()
@@ -317,7 +366,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         entry.options = {}
         opt_flow = ReadyHomeConfigFlow.async_get_options_flow(entry)
         opt_flow.config_entry = entry
-        opt_flow.hass = HomeAssistant()
+        opt_flow.hass = flow.hass
 
         opt_form = asyncio.run(opt_flow.async_step_init(None))
         self.assertEqual(opt_form["type"], "form")
@@ -325,13 +374,15 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
         with patch(
             "custom_components.readyhome.config_flow.resolve_connectors",
-            return_value=resolved,
-        ):
+            return_value=(resolved, "anon-sess", "anon-ref"),
+        ) as mock_resolve:
             opt_ok = asyncio.run(
                 opt_flow.async_step_init({CONF_CONNECTORS: "CH*WWZ*E1001", CONF_SCAN_INTERVAL: 45})
             )
         self.assertEqual(opt_ok["type"], "create_entry")
         self.assertEqual(opt_ok["data"][CONF_SCAN_INTERVAL], 45)
+        self.assertEqual(mock_resolve.call_args.kwargs["anon_session_token"], "anon-sess")
+        self.assertEqual(mock_resolve.call_args.kwargs["anon_refresh_token"], "anon-ref")
 
     def test_coordinator_polling_and_error_handling(self) -> None:
         from homeassistant.core import HomeAssistant
@@ -451,8 +502,12 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         coordinator.last_update_success = False
         self.assertFalse(s1.available)
 
-        # Component async_setup_entry & async_unload_entry
+        # Component async_setup_entry & async_unload_entry (reuses stored anon tokens)
         hass = HomeAssistant()
+        hass._storage["readyhome.anon_tokens"] = {
+            "anon_session_token": "stored-anon-s",
+            "anon_refresh_token": "stored-anon-r",
+        }
         hass.config_entries = MagicMock()
         hass.config_entries.async_forward_entry_setups = AsyncMock()
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -468,6 +523,10 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
             setup_ok = asyncio.run(async_setup_entry(hass, entry))
             self.assertTrue(setup_ok)
+            mock_client_cls.assert_called_once_with(
+                anon_session_token="stored-anon-s",
+                anon_refresh_token="stored-anon-r",
+            )
             self.assertIs(entry.runtime_data, coord_inst)
             coord_inst.async_config_entry_first_refresh.assert_awaited_once()
             hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(
@@ -478,6 +537,52 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             unload_ok = asyncio.run(async_unload_entry(hass, entry))
             self.assertTrue(unload_ok)
             hass.config_entries.async_unload_platforms.assert_awaited_once_with(entry, ["sensor"])
+
+    def test_coordinator_deduplicates_sibling_connectors_and_persists_tokens(self) -> None:
+        from homeassistant.core import HomeAssistant
+        from custom_components.readyhome.coordinator import ReadyHomeDataUpdateCoordinator
+
+        hass = HomeAssistant()
+        sib_a = Connector(id="conn-1", label="1", evse_id="CH*WWZ*E1001", status="Available")
+        sib_b = Connector(id="conn-2", label="2", evse_id="CH*WWZ*E1002", status="Occupied")
+        cp = ChargingPoint(id="cp-1", public_name="Garage 1", connectors=(sib_a, sib_b))
+        c1 = Connector(
+            id="conn-1",
+            label="1",
+            evse_id="CH*WWZ*E1001",
+            status="Available",
+            cp=cp,
+        )
+
+        client = MagicMock()
+        client.anon_session_token = None
+        client.anon_refresh_token = None
+
+        def fake_fetch(evse_id: str) -> Connector:
+            client.anon_session_token = "new-anon-s"
+            client.anon_refresh_token = "new-anon-r"
+            return c1
+
+        client.get_connector_by_evse_id.side_effect = fake_fetch
+
+        coordinator = ReadyHomeDataUpdateCoordinator(
+            hass,
+            client=client,
+            connectors=[
+                {"id": "conn-1", "evse_id": "CH*WWZ*E1001"},
+                {"id": "conn-2", "evse_id": "CH*WWZ*E1002"},
+            ],
+            scan_interval=120,
+        )
+        data = asyncio.run(coordinator._async_update_data())
+        client.get_connector_by_evse_id.assert_called_once_with("CH*WWZ*E1001")
+        self.assertEqual(data["conn-1"].status, "Available")
+        self.assertEqual(data["conn-2"].status, "Occupied")
+        self.assertEqual(data["conn-2"].cp, cp)
+        self.assertEqual(
+            hass._storage["readyhome.anon_tokens"],
+            {"anon_session_token": "new-anon-s", "anon_refresh_token": "new-anon-r"},
+        )
 
 
 if __name__ == "__main__":

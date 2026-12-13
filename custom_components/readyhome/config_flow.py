@@ -17,6 +17,7 @@ from pyreadyhome import (
     ReadyHomeClient,
     ReadyHomeError,
     extract_evse_id,
+    normalize_evse_id,
 )
 
 from .const import (
@@ -27,6 +28,7 @@ from .const import (
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
 )
+from .token_store import async_load_anon_tokens, async_save_anon_tokens, client_anon_tokens
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,20 +56,69 @@ def _connector_record(connector: Connector) -> dict[str, Any]:
     }
 
 
-def resolve_connectors(items: list[str]) -> list[dict[str, Any]]:
+def resolve_connectors(
+    items: list[str],
+    *,
+    anon_session_token: str | None = None,
+    anon_refresh_token: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
     """Validate and resolve connector IDs/EVSE-IDs/QR URLs via anonymous API access."""
     resolved: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    with ReadyHomeClient() as client:
+    cached_by_key: dict[str, Connector] = {}
+
+    with ReadyHomeClient(
+        anon_session_token=anon_session_token,
+        anon_refresh_token=anon_refresh_token,
+    ) as client:
         for item in items:
-            if extract_evse_id(item) is not None:
-                connector = client.get_connector_by_evse_id(item)
-            else:
-                connector = client.get_connector(item)
+            is_evse = extract_evse_id(item) is not None
+            lookup_key = normalize_evse_id(item) if is_evse else item
+            connector = cached_by_key.get(lookup_key)
+            if connector is None:
+                if is_evse:
+                    connector = client.get_connector_by_evse_id(item)
+                else:
+                    connector = client.get_connector(item)
+
+                if connector.cp and connector.cp.connectors:
+                    cp_name = connector.cp.public_name or connector.cp.label
+                    for sibling in connector.cp.connectors:
+                        cached_by_key[sibling.id] = sibling
+                        if sibling.evse_id:
+                            cached_by_key[sibling.evse_id] = sibling
+                        if sibling.id == connector.id and connector.cp:
+                            cached_by_key[connector.id] = connector
+                        elif cp_name and sibling.cp is None:
+                            from dataclasses import replace
+
+                            cached_by_key[sibling.id] = replace(sibling, cp=connector.cp)
+                            if sibling.evse_id:
+                                cached_by_key[sibling.evse_id] = cached_by_key[sibling.id]
+
             if connector.id not in seen_ids:
                 seen_ids.add(connector.id)
                 resolved.append(_connector_record(connector))
-    return resolved
+
+        new_sess, new_ref = client_anon_tokens(client)
+    return resolved, new_sess, new_ref
+
+
+async def _async_resolve_with_store(
+    hass: Any,
+    items: list[str],
+) -> list[dict[str, Any]]:
+    anon_sess, anon_ref = await async_load_anon_tokens(hass)
+    connectors, new_sess, new_ref = await hass.async_add_executor_job(
+        lambda: resolve_connectors(
+            items,
+            anon_session_token=anon_sess,
+            anon_refresh_token=anon_ref,
+        )
+    )
+    if (new_sess, new_ref) != (anon_sess, anon_ref):
+        await async_save_anon_tokens(hass, new_sess, new_ref)
+    return connectors
 
 
 def _build_schema(default_connectors: str = "", default_interval: int = DEFAULT_SCAN_INTERVAL) -> vol.Schema:
@@ -100,7 +151,7 @@ class ReadyHomeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "no_connectors"
             else:
                 try:
-                    connectors = await self.hass.async_add_executor_job(resolve_connectors, items)
+                    connectors = await _async_resolve_with_store(self.hass, items)
                 except ConnectorNotFoundError:
                     errors["base"] = "connector_not_found"
                 except (ReadyHomeError, requests.RequestException):
@@ -164,7 +215,7 @@ class ReadyHomeOptionsFlow(OptionsFlow):
                 errors["base"] = "no_connectors"
             else:
                 try:
-                    connectors = await self.hass.async_add_executor_job(resolve_connectors, items)
+                    connectors = await _async_resolve_with_store(self.hass, items)
                 except ConnectorNotFoundError:
                     errors["base"] = "connector_not_found"
                 except (ReadyHomeError, requests.RequestException):
