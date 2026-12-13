@@ -10,7 +10,8 @@ import requests
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from pyreadyhome import Connector, ReadyHomeClient, ReadyHomeError
+
+from ._vendor.pyreadyhome import Connector, ReadyHomeClient, ReadyHomeError
 
 from .const import DOMAIN
 from .token_store import async_save_anon_tokens, client_anon_tokens

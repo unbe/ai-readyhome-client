@@ -9,9 +9,14 @@ from typing import Any
 import requests
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
+try:
+    from homeassistant.config_entries import ConfigFlowResult
+except ImportError:
+    from homeassistant.data_entry_flow import FlowResult as ConfigFlowResult  # type: ignore[assignment]
 from homeassistant.core import callback
-from pyreadyhome import (
+
+from ._vendor.pyreadyhome import (
     Connector,
     ConnectorNotFoundError,
     ReadyHomeClient,

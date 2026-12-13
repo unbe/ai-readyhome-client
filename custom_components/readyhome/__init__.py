@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TypeAlias
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from pyreadyhome import ReadyHomeClient
 
+from ._vendor.pyreadyhome import ReadyHomeClient
 from .const import CONF_CONNECTORS, CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, PLATFORMS
 from .coordinator import ReadyHomeDataUpdateCoordinator
 from .token_store import async_load_anon_tokens
 
-type ReadyHomeConfigEntry = ConfigEntry[ReadyHomeDataUpdateCoordinator]
+ReadyHomeConfigEntry: TypeAlias = ConfigEntry[ReadyHomeDataUpdateCoordinator]
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ReadyHomeConfigEntry) -> None:

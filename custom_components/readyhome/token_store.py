@@ -6,7 +6,8 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
-from pyreadyhome import ReadyHomeClient
+
+from ._vendor.pyreadyhome import ReadyHomeClient
 
 from .const import STORAGE_KEY, STORAGE_VERSION
 

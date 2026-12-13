@@ -8,9 +8,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from pyreadyhome.exceptions import ConnectorNotFoundError, ReadyHomeError
-from pyreadyhome.models import ChargingPoint, Connector, ConnectorType
-
 _STUB_MODULES: dict[str, types.ModuleType] = {}
 _PREV_MODULES: dict[str, types.ModuleType | None] = {}
 
@@ -223,6 +220,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         self.assertTrue(manifest["config_flow"])
         self.assertEqual(manifest["iot_class"], "cloud_polling")
         self.assertEqual(manifest["documentation"], "https://github.com/unbe/ai-readyhome-client")
+        self.assertEqual(manifest["requirements"], ["requests>=2.28"])
 
         hacs_path = Path(__file__).resolve().parent.parent / "hacs.json"
         hacs = json.loads(hacs_path.read_text(encoding="utf-8"))
@@ -234,7 +232,21 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         self.assertEqual(MIN_SCAN_INTERVAL, 10)
         self.assertIn("Available", CONNECTOR_STATUS_OPTIONS)
 
+    def test_vendored_pyreadyhome_is_in_sync(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        src_dir = root / "pyreadyhome"
+        vendor_dir = root / "custom_components" / "readyhome" / "_vendor" / "pyreadyhome"
+        vendored_files = sorted(p.name for p in vendor_dir.glob("*.py"))
+        self.assertIn("client.py", vendored_files)
+        for name in vendored_files:
+            self.assertEqual(
+                (vendor_dir / name).read_text(encoding="utf-8"),
+                (src_dir / name).read_text(encoding="utf-8"),
+                f"Vendored file {name} is out of sync with pyreadyhome/{name}",
+            )
+
     def test_parse_and_resolve_connectors(self) -> None:
+        from custom_components.readyhome._vendor.pyreadyhome.models import ChargingPoint, Connector
         from custom_components.readyhome.config_flow import (
             parse_connector_inputs,
             resolve_connectors,
@@ -309,6 +321,10 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
     def test_config_flow_and_options_flow(self) -> None:
         from homeassistant.core import HomeAssistant
+        from custom_components.readyhome._vendor.pyreadyhome.exceptions import (
+            ConnectorNotFoundError,
+            ReadyHomeError,
+        )
         from custom_components.readyhome.config_flow import ReadyHomeConfigFlow
         from custom_components.readyhome.const import CONF_CONNECTORS, CONF_SCAN_INTERVAL
 
@@ -394,6 +410,8 @@ class TestHomeAssistantIntegration(unittest.TestCase):
     def test_coordinator_polling_and_error_handling(self) -> None:
         from homeassistant.core import HomeAssistant
         from homeassistant.helpers.update_coordinator import UpdateFailed
+        from custom_components.readyhome._vendor.pyreadyhome.exceptions import ReadyHomeError
+        from custom_components.readyhome._vendor.pyreadyhome.models import Connector
         from custom_components.readyhome.coordinator import ReadyHomeDataUpdateCoordinator
 
         client = MagicMock()
@@ -424,6 +442,11 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
     def test_sensor_entity_and_setup_unload(self) -> None:
         from homeassistant.core import HomeAssistant
+        from custom_components.readyhome._vendor.pyreadyhome.models import (
+            ChargingPoint,
+            Connector,
+            ConnectorType,
+        )
         from custom_components.readyhome import async_setup_entry, async_unload_entry
         from custom_components.readyhome.const import CONF_CONNECTORS, CONF_SCAN_INTERVAL
         from custom_components.readyhome.sensor import (
@@ -548,6 +571,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
     def test_coordinator_deduplicates_sibling_connectors_and_persists_tokens(self) -> None:
         from homeassistant.core import HomeAssistant
+        from custom_components.readyhome._vendor.pyreadyhome.models import ChargingPoint, Connector
         from custom_components.readyhome.coordinator import ReadyHomeDataUpdateCoordinator
 
         hass = HomeAssistant()
