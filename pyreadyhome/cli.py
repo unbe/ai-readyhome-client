@@ -823,13 +823,29 @@ def _execute_command(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                     )
                     wanted_ids = set(connector_ids)
                     wanted_evses = {normalize_evse_id(e) for e in evse_ids}
+                    found_ids = set(batch_map.keys())
+                    found_evses = {c.evse_id for c in batch_map.values() if c.evse_id}
+                    missing = [cid for cid in connector_ids if cid not in found_ids] + [
+                        evse
+                        for raw_e in evse_ids
+                        if (evse := normalize_evse_id(raw_e)) not in found_evses
+                    ]
                     matched = [
                         c
                         for c in batch_map.values()
                         if c.id in wanted_ids or (c.evse_id and c.evse_id in wanted_evses)
                     ]
                     if not matched:
-                        raise ConnectorNotFoundError("No matching connectors found.")
+                        raise ConnectorNotFoundError(
+                            f"Could not find connector(s): {', '.join(missing)}"
+                        )
+                    if missing:
+                        _print_result(matched, as_json=args.as_json)
+                        print(
+                            f"Error: Could not find connector(s): {', '.join(missing)}",
+                            file=sys.stderr,
+                        )
+                        return 1
                     result = matched
             else:
                 _ensure_authenticated(client, args)

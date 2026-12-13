@@ -1556,6 +1556,38 @@ class TestCli(unittest.TestCase):
         parsed = json.loads(json_out.getvalue())
         self.assertEqual([item["id"] for item in parsed], ["conn-1", "conn-2"])
 
+        partial_out = io.StringIO()
+        partial_err = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+            contextlib.redirect_stdout(partial_out),
+            contextlib.redirect_stderr(partial_err),
+        ):
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = "anon-sess"
+            instance.anon_refresh_token = "anon-ref"
+            instance.get_connectors_batch.return_value = {"conn-1": c1}
+
+            code_partial = cli.main(
+                [
+                    "connector",
+                    "--connector-id",
+                    "conn-1",
+                    "--connector-id",
+                    "conn-missing",
+                ]
+            )
+        self.assertEqual(code_partial, 1)
+        self.assertEqual(
+            partial_out.getvalue().strip(),
+            "CH*WWZ*E1001 (id=conn-1) | Available | Garage 1",
+        )
+        self.assertIn("Error: Could not find connector(s): conn-missing", partial_err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
