@@ -1,53 +1,168 @@
 # pyreadyhome
 
-Python client and CLI replicating the WWZ **readyhome+** Android app (`com.hastobe.wwzenergieag` v3.5.0) for checking charger/session status and starting or stopping charging sessions on a known charger.
+Python client and CLI replicating the **WWZ readyhome+** Android app (`com.hastobe.wwzenergieag` v3.5.0, powered by the ChargePoint / has·to·be `be.ENERGISED` GraphQL backend) for interacting with a known EV charger.
 
-## Installation
+## Features
+
+- **Charger & session status:** Check connector availability and live active charging sessions (including energy consumption and start time) by EVSE-ID, scanned QR code string/URL, or internal connector ID.
+- **Start & stop charging:** Start charging on a known connector (with automatic selection of an active non-preauth payment card `tagId` and status polling until the session starts) and stop active sessions via `remoteStop`.
+- **Authentication & token refresh:** Logs in with the app's `initSession` flow and automatically refreshes expired `sessionToken`s via `renewSession` on HTTP `401`.
+- **QR / EVSE-ID parsing:** Extracts EVSE-IDs from raw strings or wallbox QR code URLs using the same `EVSEID_REGEX` patterns as the Android app.
+
+> **Scope note:** Charger map discovery and location search are intentionally omitted; this client targets known chargers.
+
+---
+
+## Requirements & Setup
+
+- Python **3.10+**
+- `requests>=2.28`
+
+### Option 1: Install in a virtual environment (recommended)
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 ```
 
-Requires Python 3.10+ and `requests`.
+This installs the `readyhome` CLI command into the virtual environment.
 
-## Python Usage
+### Option 2: Run directly from the repository root (no install)
+
+If `requests` is already installed in your Python environment, you can run the CLI module directly from `/Users/artem/src/pyreadyhome`:
+
+```bash
+python3 -m pyreadyhome.cli --help
+```
+
+---
+
+## Authentication & Token Caching
+
+You can authenticate either with CLI flags or environment variables:
+
+```bash
+export READYHOME_USERNAME="you@example.com"
+export READYHOME_PASSWORD="your-password"
+```
+
+Pass `--token-file` (for example `~/.readyhome_tokens.json`) to persist `session_token` and `refresh_token` between runs. The token file is written with `0600` permissions, and whenever the client refreshes an expired session token on HTTP `401`, it updates the token file automatically.
+
+Once tokens are saved in `--token-file`, you do not need to pass `--username` or `--password` on subsequent commands.
+
+---
+
+## Identifying Your Charger
+
+You can target a known charger using either:
+
+- `--evse-id`: An EVSE-ID such as `CH*WWZ*E123456`, or a full QR code URL/text scanned from the wallbox sticker (e.g. `https://.../CH*WWZ*E123456`).
+- `--connector-id`: The internal backend connector ID.
+
+---
+
+## How to Run (CLI)
+
+Global options must come **before** the subcommand:
+
+```text
+readyhome [--username USER] [--password PASS] [--token-file PATH] [--json] <command> ...
+```
+
+### Check charger & active session status
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json status --evse-id "CH*WWZ*E123456"
+```
+
+Add `--json` before the subcommand for machine-readable JSON output:
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json --json status --evse-id "CH*WWZ*E123456"
+```
+
+### List active charging sessions
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json sessions
+```
+
+### List available payment cards / tags
+
+List all cards on your account, or filter to cards valid for a specific charger:
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json cards
+readyhome --token-file ~/.readyhome_tokens.json cards --evse-id "CH*WWZ*E123456"
+```
+
+### Start charging
+
+By default, `start` picks your first active non-preauth payment card's `tagId` and polls until the session reaches `started` (up to `--timeout` seconds, default `60.0`, polling every `--poll-interval` seconds, default `2.0`):
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json start --evse-id "CH*WWZ*E123456"
+```
+
+Useful `start` options:
+
+- `--connector-id ID` instead of `--evse-id`
+- `--tag-id TAG_ID` to specify a payment card `tagId` explicitly
+- `--no-wait` to return the initial `RemoteStartAttempt` immediately without polling
+- `--timeout 90 --poll-interval 3` to customize polling
+
+### Stop charging
+
+Stop the active session on a known charger, by specific `ChargeLog` ID, or stop all active sessions:
+
+```bash
+readyhome --token-file ~/.readyhome_tokens.json stop --evse-id "CH*WWZ*E123456"
+readyhome --token-file ~/.readyhome_tokens.json stop --connector-id "CONNECTOR_ID"
+readyhome --token-file ~/.readyhome_tokens.json stop --charge-log-id "CHARGE_LOG_ID"
+readyhome --token-file ~/.readyhome_tokens.json stop --all
+```
+
+---
+
+## Python Library Usage
 
 ```python
 from pyreadyhome import ReadyHomeClient
 
 with ReadyHomeClient() as client:
-    # 1. Authenticate (uses the app's static init token for initSession)
-    client.login("you@example.com", "your-password")
+    # 1. Authenticate (or pass session_token=... and refresh_token=... directly)
+    tokens = client.login("you@example.com", "your-password")
 
     # 2. Check status of a known charger by EVSE-ID (or scanned QR code URL)
     status = client.get_charger_status(evse_id="CH*WWZ*E123456")
     print(status.connector_status, status.is_charging, status.energy_consumption)
 
-    # 3. Start charging (auto-selects your first active non-preauth card tagId)
+    # 3. Start charging (auto-selects first active non-preauth card tagId)
     session = client.start_charging(evse_id="CH*WWZ*E123456")
     print("Started ChargeLog ID:", session.id)
 
-    # 4. Stop charging (uses ChargeLog ID as remoteStop $transactionID)
+    # 4. Stop charging (uses ChargeLog.id as remoteStop $transactionID)
     stop_results = client.stop_charger(evse_id="CH*WWZ*E123456")
     print(stop_results)
 ```
 
-## CLI Usage
+---
 
-Credentials can be passed via `--username`/`--password` or `READYHOME_USERNAME`/`READYHOME_PASSWORD`, and tokens can be persisted (mode `0600`) with `--token-file`:
+## Running Tests
+
+All unit tests mock HTTP calls to the GraphQL API:
 
 ```bash
-readyhome --username you@example.com --password secret --token-file ~/.readyhome_tokens.json status --evse-id CH*WWZ*E123456
-readyhome --token-file ~/.readyhome_tokens.json sessions
-readyhome --token-file ~/.readyhome_tokens.json cards --evse-id CH*WWZ*E123456
-readyhome --token-file ~/.readyhome_tokens.json start --evse-id CH*WWZ*E123456
-readyhome --token-file ~/.readyhome_tokens.json stop --evse-id CH*WWZ*E123456
+python3 -m unittest discover -s tests -v
 ```
+
+---
 
 ## Protocol Notes (Extracted from `readyhome+_3.5.0_APKPure.xapk`)
 
 - **GraphQL endpoint:** `https://wwz.v2.api.htb.services/graphql/`
-- **Auth flow:** `initSession` requires the static app init JWT in `Authorization: Bearer <token>`. Subsequent calls use `sessionToken`. On HTTP `401`, `renewSession` is called with `Authorization: Bearer <refreshToken>`.
-- **QR / EVSE-ID parsing:** `extract_evse_id()` uses the same regex patterns as `RegexUtils.EVSEID_REGEX` in the app.
-- **Start flow:** `attemptStartCharging` -> poll `attemptStartChargingStatus` until `status == "charge_log_attached"` -> poll `chargeLogByID` until `status == "started"`.
+- **Auth flow:** `initSession` requires the app's static `scope: "INI"` JWT in `Authorization: Bearer <token>`. Subsequent calls use `sessionToken`. On HTTP `401`, `renewSession` is called with `Authorization: Bearer <refreshToken>`.
+- **QR / EVSE-ID parsing:** `extract_evse_id()` and `normalize_evse_id()` mirror `RegexUtils.EVSEID_REGEX` from the app.
+- **Start flow:** `attemptStartCharging` → poll `attemptStartChargingStatus` until `status == "charge_log_attached"` → poll `chargeLogByID` until `status == "started"`.
 - **Stop flow:** `stopCharging` expects `BaseChargeLog.id` (NOT `sessionId`) as `$transactionID`.
