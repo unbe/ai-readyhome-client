@@ -262,6 +262,15 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             icon_path = ha_dir / icon_rel
             self.assertTrue(icon_path.exists(), f"Missing {icon_rel}")
             self.assertEqual(icon_path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+        def _png_size(path: Path) -> tuple[int, int]:
+            raw = path.read_bytes()
+            return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+
+        iw, ih = _png_size(ha_dir / "brand/icon.png")
+        lw, lh = _png_size(ha_dir / "brand/logo.png")
+        self.assertEqual(iw, ih)
+        self.assertGreater(lw, lh)
         self.assertEqual(PLATFORMS, ["sensor"])
         self.assertEqual(DEFAULT_SCAN_INTERVAL, 120)
         self.assertEqual(MIN_SCAN_INTERVAL, 10)
