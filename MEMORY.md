@@ -48,7 +48,7 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 
 ## Architecture (`pyreadyhome`)
 
-- `_version.py`: single source of truth for `__version__` (used by Hatchling `[tool.hatch.version]`, `pyreadyhome.__version__`, `DEFAULT_USER_AGENT`, and `readyhome --version`). Bump on non-miniscule changes and run `uv sync`.
+- `_version.py`: single source of truth for `__version__` (used by Hatchling `[tool.hatch.version]`, `pyreadyhome.__version__`, `DEFAULT_USER_AGENT`, and `readyhome --version`). Bump patch (`0.1.x`) for small CLI/UX or bug-fix changes, reserving minor bumps for substantial feature/API changes, and run `uv sync`.
 - `config.py`: API URL, static init token, user-agent, timeout defaults.
 - `exceptions.py`: typed exception hierarchy (`ReadyHomeError`, `GraphQLError`, `AuthenticationError`, `EmailConfirmationRequiredError`, `ConnectorNotFoundError`, `ChargingStartError`, `ChargingTimeoutError`, `ChargingStopError`).
 - `qr.py`: `EVSEID_REGEX` extraction/normalization.
