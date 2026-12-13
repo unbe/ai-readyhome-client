@@ -134,7 +134,17 @@ def _install_ha_stubs() -> None:
     class DeviceInfo(dict):
         pass
 
+    class DeviceEntry:
+        pass
+
     ha_dr.DeviceInfo = DeviceInfo
+    ha_dr.DeviceEntry = DeviceEntry
+    ha_dr.async_get = lambda hass: MagicMock()
+    ha_dr.async_entries_for_config_entry = lambda reg, entry_id: []
+
+    ha_er = make_mod("homeassistant.helpers.entity_registry")
+    ha_er.async_get = lambda hass: MagicMock()
+    ha_er.async_entries_for_config_entry = lambda reg, entry_id: []
 
     ha_ep = make_mod("homeassistant.helpers.entity_platform")
     ha_ep.AddEntitiesCallback = Any
@@ -651,6 +661,52 @@ class TestHomeAssistantIntegration(unittest.TestCase):
             hass._storage["readyhome.anon_tokens"],
             {"anon_session_token": "new-anon-s", "anon_refresh_token": "new-anon-r"},
         )
+
+    def test_cleanup_stale_registry_entries_and_device_removal(self) -> None:
+        from homeassistant.core import HomeAssistant
+        from custom_components.readyhome import (
+            _cleanup_stale_registry_entries,
+            async_remove_config_entry_device,
+        )
+        from custom_components.readyhome.const import CONF_CONNECTORS
+
+        hass = HomeAssistant()
+        entry = MagicMock()
+        entry.entry_id = "entry-1"
+        connectors = [{"id": "conn-1", "cp_id": "cp-1"}]
+        entry.data = {CONF_CONNECTORS: connectors}
+        entry.options = {}
+
+        active_entity = MagicMock(entity_id="sensor.active", unique_id="connector_conn-1_status")
+        stale_entity = MagicMock(entity_id="sensor.stale", unique_id="connector_old_status")
+        active_device = MagicMock(id="dev-active", identifiers={("readyhome", "cp-1")})
+        stale_device = MagicMock(id="dev-stale", identifiers={("readyhome", "cp-old")})
+
+        entity_reg = MagicMock()
+        device_reg = MagicMock()
+
+        with (
+            patch("custom_components.readyhome.er.async_get", return_value=entity_reg),
+            patch(
+                "custom_components.readyhome.er.async_entries_for_config_entry",
+                return_value=[active_entity, stale_entity],
+            ),
+            patch("custom_components.readyhome.dr.async_get", return_value=device_reg),
+            patch(
+                "custom_components.readyhome.dr.async_entries_for_config_entry",
+                return_value=[active_device, stale_device],
+            ),
+        ):
+            _cleanup_stale_registry_entries(hass, entry, connectors)
+
+        entity_reg.async_remove.assert_called_once_with("sensor.stale")
+        device_reg.async_update_device.assert_called_once_with(
+            "dev-stale",
+            remove_config_entry_id="entry-1",
+        )
+
+        self.assertFalse(asyncio.run(async_remove_config_entry_device(hass, entry, active_device)))
+        self.assertTrue(asyncio.run(async_remove_config_entry_device(hass, entry, stale_device)))
 
 
 if __name__ == "__main__":
