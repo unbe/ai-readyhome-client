@@ -400,6 +400,58 @@ class ReadyHomeClient:
             raise ConnectorNotFoundError(f"Charging point not found: {cp_id}")
         return ChargingPoint.from_dict(cp_data)
 
+    def get_charging_points(
+        self,
+        latitude: float,
+        longitude: float,
+        radius: float = 5000.0,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+        ignore_marketing_configuration: bool = True,
+        hidden_only: bool = False,
+        fetch_all: bool = False,
+        max_pages: int = 50,
+    ) -> list[ChargingPoint]:
+        """Fetch charging points around a location (uses anonymous auth)."""
+        results: list[ChargingPoint] = []
+        current_offset = offset
+        pages = 0
+
+        while True:
+            data = self._execute(
+                queries.CPS_PAGED_LOCATION_BASED,
+                {
+                    "pagination": {"limit": limit, "offset": current_offset},
+                    "location": {
+                        "latitude": latitude,
+                        "longitude": longitude,
+                        "radius": radius,
+                    },
+                    "ignoreMarketing": ignore_marketing_configuration,
+                },
+                operation_name="cpsPagedLocationBased",
+                auth=AuthScope.ANONYMOUS,
+            )
+            paged = data.get("cpsPagedLocationBased") or {}
+            raw_cps = paged.get("data") or []
+            for item in raw_cps:
+                if not item:
+                    continue
+                cp = ChargingPoint.from_dict(item)
+                if hidden_only and cp.access_type != "INTERNAL":
+                    continue
+                results.append(cp)
+
+            pages += 1
+            pagination = paged.get("pagination") or {}
+            is_last_page = bool(pagination.get("isLastPage", True))
+            if not fetch_all or is_last_page or not raw_cps or pages >= max_pages:
+                break
+            current_offset += len(raw_cps)
+
+        return results
+
     def has_remote_commands(self, cp_id: str) -> bool:
         """Check whether a charging point supports remote commands (uses anonymous auth)."""
         data = self._execute(

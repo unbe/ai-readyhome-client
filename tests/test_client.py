@@ -708,6 +708,136 @@ class TestReadyHomeClient(unittest.TestCase):
         headers = self.mock_session.post.call_args.kwargs["headers"]
         self.assertEqual(headers["User-Agent"], f"pyreadyhome/{pyreadyhome.__version__}")
 
+    def test_get_charging_points_pagination_and_hidden_filter(self) -> None:
+        self.client.anon_session_token = "anon-sess"
+        self.mock_session.post.side_effect = [
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "cpsPagedLocationBased": {
+                            "pagination": {"isLastPage": False, "offset": 0, "totalCount": 3, "limit": 2},
+                            "data": [
+                                {
+                                    "id": "cp-1",
+                                    "publicName": "Hidden Wallbox 1",
+                                    "accessType": "INTERNAL",
+                                    "status": {"simple": "Available"},
+                                    "latitude": 47.1661,
+                                    "longitude": 8.5154,
+                                    "address": "Industriestrasse 5",
+                                    "zip": "6312",
+                                    "city": "Steinhausen",
+                                    "country": "CHE",
+                                    "connectors": [
+                                        {
+                                            "id": "conn-1",
+                                            "label": "1",
+                                            "status": {"simple": "Available"},
+                                            "connectorType": {"plugType": "TYPE_2", "maxPowerRating": 11.0},
+                                        }
+                                    ],
+                                },
+                                {
+                                    "id": "cp-2",
+                                    "publicName": "Public Charger",
+                                    "accessType": "ROAMING",
+                                    "status": {"simple": "Occupied"},
+                                    "latitude": 47.1700,
+                                    "longitude": 8.5200,
+                                    "connectors": [],
+                                },
+                            ],
+                        }
+                    }
+                },
+            ),
+            _mock_response(
+                200,
+                {
+                    "data": {
+                        "cpsPagedLocationBased": {
+                            "pagination": {"isLastPage": True, "offset": 2, "totalCount": 3, "limit": 2},
+                            "data": [
+                                {
+                                    "id": "cp-3",
+                                    "publicName": "Hidden Wallbox 2",
+                                    "accessType": "INTERNAL",
+                                    "status": {"simple": "Unavailable"},
+                                    "latitude": 47.1680,
+                                    "longitude": 8.5180,
+                                    "connectors": [],
+                                }
+                            ],
+                        }
+                    }
+                },
+            ),
+        ]
+
+        cps = self.client.get_charging_points(
+            47.1662,
+            8.5155,
+            3000.0,
+            limit=2,
+            hidden_only=True,
+            fetch_all=True,
+        )
+        self.assertEqual([cp.id for cp in cps], ["cp-1", "cp-3"])
+        self.assertEqual(cps[0].latitude, 47.1661)
+        self.assertEqual(cps[0].longitude, 8.5154)
+        self.assertEqual(self.mock_session.post.call_count, 2)
+        first_vars = self.mock_session.post.call_args_list[0].kwargs["json"]["variables"]
+        self.assertEqual(first_vars["ignoreMarketing"], True)
+        self.assertEqual(first_vars["pagination"], {"limit": 2, "offset": 0})
+        second_vars = self.mock_session.post.call_args_list[1].kwargs["json"]["variables"]
+        self.assertEqual(second_vars["pagination"], {"limit": 2, "offset": 2})
+
+    def test_charging_points_to_kml(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        from pyreadyhome.kml import KML_NS, charging_points_to_kml
+        from pyreadyhome.models import ChargingPoint, Connector, ConnectorType
+
+        cps = [
+            ChargingPoint(
+                id="cp-1",
+                public_name="Hidden Wallbox & Co",
+                address="Industriestrasse 5",
+                zip_code="6312",
+                city="Steinhausen",
+                country="CHE",
+                status="Available",
+                access_type="INTERNAL",
+                latitude=47.1661,
+                longitude=8.5154,
+                connectors=(
+                    Connector(
+                        id="conn-1",
+                        label="1",
+                        evse_id="CH*WWZ*E1001",
+                        status="Available",
+                        connector_type=ConnectorType(plug_type="TYPE_2", max_power_rating=11.0),
+                    ),
+                ),
+            ),
+            ChargingPoint(id="cp-no-coords", public_name="No Coords", latitude=None, longitude=None),
+        ]
+
+        kml_str = charging_points_to_kml(cps)
+        root = ET.fromstring(kml_str)
+        ns = {"kml": KML_NS}
+        placemarks = root.findall(".//kml:Placemark", ns)
+        self.assertEqual(len(placemarks), 1)
+        pm = placemarks[0]
+        self.assertEqual(pm.findtext("kml:name", namespaces=ns), "Hidden Wallbox & Co")
+        self.assertEqual(pm.findtext("kml:styleUrl", namespaces=ns), "#status-available")
+        self.assertEqual(pm.findtext("kml:Point/kml:coordinates", namespaces=ns), "8.5154,47.1661,0")
+        desc = pm.findtext("kml:description", namespaces=ns) or ""
+        self.assertIn("Access: INTERNAL", desc)
+        self.assertIn("EVSE: CH*WWZ*E1001", desc)
+        self.assertIn("11 kW", desc)
+
 
 class TestCli(unittest.TestCase):
     def test_cli_version(self) -> None:
@@ -728,6 +858,7 @@ class TestCli(unittest.TestCase):
             "cards",
             "start",
             "stop",
+            "map",
             "help",
         ]
         clean_env = {
@@ -1587,6 +1718,105 @@ class TestCli(unittest.TestCase):
             "CH*WWZ*E1001 (id=conn-1) | Available | Garage 1",
         )
         self.assertIn("Error: Could not find connector(s): conn-missing", partial_err.getvalue())
+
+    def test_cli_map_kml_file_and_text_and_json_output(self) -> None:
+        from pyreadyhome.models import ChargingPoint
+
+        cps = [
+            ChargingPoint(
+                id="cp-1",
+                public_name="Hidden Wallbox 1",
+                access_type="INTERNAL",
+                status="Available",
+                latitude=47.1661,
+                longitude=8.5154,
+                address="Industriestrasse 5",
+                city="Steinhausen",
+            )
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_kml = Path(tmpdir) / "chargers.kml"
+            stdout = io.StringIO()
+            with (
+                contextlib.chdir(tmpdir),
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(stdout),
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = None
+                instance.refresh_token = None
+                instance.anon_session_token = "anon-sess"
+                instance.anon_refresh_token = "anon-ref"
+                instance.get_charging_points.return_value = cps
+
+                code = cli.main(
+                    [
+                        "map",
+                        "--lat",
+                        "47.1662",
+                        "--lon",
+                        "8.5155",
+                        "--radius",
+                        "2000",
+                        "--hidden-only",
+                        "-o",
+                        str(out_kml),
+                    ]
+                )
+
+            self.assertEqual(code, 0)
+            instance.get_charging_points.assert_called_once_with(
+                47.1662,
+                8.5155,
+                2000.0,
+                limit=200,
+                offset=0,
+                ignore_marketing_configuration=True,
+                hidden_only=True,
+                fetch_all=False,
+            )
+            self.assertTrue(out_kml.exists())
+            kml_content = out_kml.read_text(encoding="utf-8")
+            self.assertIn("<kml xmlns=\"http://www.opengis.net/kml/2.2\">", kml_content)
+            self.assertIn("8.5154,47.1661,0", kml_content)
+            self.assertIn("Wrote 1 charging point(s)", stdout.getvalue())
+
+            text_out = io.StringIO()
+            with (
+                contextlib.chdir(tmpdir),
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(text_out),
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = None
+                instance.refresh_token = None
+                instance.anon_session_token = "anon-sess"
+                instance.anon_refresh_token = "anon-ref"
+                instance.get_charging_points.return_value = cps
+                code_text = cli.main(
+                    ["map", "--lat", "47.1662", "--lon", "8.5155", "--format", "text"]
+                )
+            self.assertEqual(code_text, 0)
+            self.assertIn("Hidden Wallbox 1 | INTERNAL | Available", text_out.getvalue())
+
+            json_out = io.StringIO()
+            with (
+                contextlib.chdir(tmpdir),
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(json_out),
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = None
+                instance.refresh_token = None
+                instance.anon_session_token = "anon-sess"
+                instance.anon_refresh_token = "anon-ref"
+                instance.get_charging_points.return_value = cps
+                code_json = cli.main(["--json", "map", "--lat", "47.1662", "--lon", "8.5155"])
+            self.assertEqual(code_json, 0)
+            parsed = json.loads(json_out.getvalue())
+            self.assertEqual(parsed[0]["id"], "cp-1")
+            self.assertEqual(parsed[0]["latitude"], 47.1661)
 
 
 if __name__ == "__main__":

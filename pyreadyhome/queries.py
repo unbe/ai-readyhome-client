@@ -190,3 +190,24 @@ STOP_CHARGING = (
     "mutation stopCharging($transactionID: String) { "
     "remoteStop(transaction: $transactionID) { status message code title } }"
 )
+
+PAGE_FRAGMENT = "fragment Page on Pagination { isLastPage offset totalCount limit }"
+
+CPS_PAGED_LOCATION_BASED = (
+    "query cpsPagedLocationBased("
+    "$pagination: PaginationFilter, "
+    "$location: LocationFilter, "
+    "$ignoreMarketing: Boolean"
+    ") { "
+    "cpsPagedLocationBased("
+    "pagination: $pagination, "
+    "location: $location, "
+    "ignoreMarketingConfiguration: $ignoreMarketing"
+    ") { "
+    "pagination { __typename ...Page } "
+    "data { __typename ...BaseChargingPoint } "
+    "} }  "
+    f"{PAGE_FRAGMENT}  "
+    f"{BASE_CONNECTOR_FRAGMENT}  "
+    f"{BASE_CHARGING_POINT_FRAGMENT}"
+)

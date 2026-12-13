@@ -28,6 +28,19 @@ def _parse_optional_int(value: Any) -> int | None:
     return None
 
 
+def _parse_optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 @dataclass(frozen=True)
 class SessionTokens:
     """Authentication token pair returned by initSession / renewSession."""
@@ -81,6 +94,8 @@ class ChargingPoint:
     country: str | None = None
     status: str | None = None
     access_type: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     connectors: tuple[Connector, ...] = field(default_factory=tuple)
 
     @classmethod
@@ -96,6 +111,8 @@ class ChargingPoint:
             country=data.get("country"),
             status=_extract_simple_status(data.get("status")),
             access_type=data.get("accessType"),
+            latitude=_parse_optional_float(data.get("latitude")),
+            longitude=_parse_optional_float(data.get("longitude")),
             connectors=tuple(Connector.from_dict(item) for item in raw_connectors if item),
         )
 

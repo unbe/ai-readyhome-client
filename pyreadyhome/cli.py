@@ -18,7 +18,8 @@ from typing import Any, Sequence
 from ._version import __version__
 from .client import ReadyHomeClient
 from .exceptions import ConnectorNotFoundError, ReadyHomeError
-from .models import ChargeLog, Connector
+from .kml import charging_points_to_kml
+from .models import ChargeLog, ChargingPoint, Connector
 from .qr import normalize_evse_id
 
 DEFAULT_TOKEN_FILE = Path(".readyhome.json")
@@ -81,14 +82,14 @@ _ANSI_CYAN = "\033[36m"
 _ANSI_BOLD_CYAN = "\033[1;36m"
 
 _METAVAR_PATTERN = re.compile(
-    r"(<command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|ID|N)\b)"
+    r"(<command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|LAT|LON|METERS|ID|N)\b)"
 )
 _FLAG_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-])")
 _USAGE_TOKEN_PATTERN = re.compile(
     r"(?P<hdr>^usage:)"
-    r"|(?P<prog>(?<=usage:\s)readyhome(?:\s+(?:login|connector|status|sessions|cards|start|stop|help))?)"
+    r"|(?P<prog>(?<=usage:\s)readyhome(?:\s+(?:login|connector|status|sessions|cards|start|stop|map|help))?)"
     r"|(?P<flag>(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-]))"
-    r"|(?P<metavar><command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|ID|N)\b)"
+    r"|(?P<metavar><command>|\{[^}]+\}|\b(?:USER|PASS|PATH|EVSE_OR_QR|TAG_ID|SECONDS|COMMAND|LAT|LON|METERS|ID|N)\b)"
 )
 
 
@@ -226,7 +227,7 @@ def _colorize_help(text: str) -> str:
             if line.startswith("  readyhome"):
                 ex_pattern = re.compile(
                     r"(?P<prog>(?<=^  )readyhome)"
-                    r"|(?P<cmd>(?<=^  readyhome\s)(?:login|connector|status|sessions|cards|start|stop|help)\b)"
+                    r"|(?P<cmd>(?<=^  readyhome\s)(?:login|connector|status|sessions|cards|start|stop|map|help)\b)"
                     r"|(?P<flag>(?<![A-Za-z0-9_-])--?[a-z0-9-]+(?![A-Za-z0-9_-]))"
                     r'|(?P<q>"[^"]*")'
                 )
@@ -584,6 +585,62 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
     )
     stop_grp.add_argument("--all", action="store_true", help="Stop all active sessions")
 
+    map_p = add_subcommand(
+        "map",
+        help="Export nearby charge points as KML/text (anon auth)",
+        description=(
+            "Query charging points around a location using ignoreMarketingConfiguration=true "
+            "(including hidden INTERNAL chargers) and export KML for Google My Maps, text, "
+            "or JSON (--json). Uses anonymous auth only."
+        ),
+    )
+    map_p.add_argument("--lat", metavar="LAT", type=float, required=True, help="Center latitude")
+    map_p.add_argument("--lon", metavar="LON", type=float, required=True, help="Center longitude")
+    map_p.add_argument(
+        "--radius",
+        metavar="METERS",
+        type=float,
+        default=5000.0,
+        help="Search radius in meters (default: 5000)",
+    )
+    map_p.add_argument(
+        "--limit",
+        metavar="N",
+        type=int,
+        default=200,
+        help="Results per page (default: 200)",
+    )
+    map_p.add_argument(
+        "--offset",
+        metavar="N",
+        type=int,
+        default=0,
+        help="Pagination offset (default: 0)",
+    )
+    map_p.add_argument(
+        "--all-pages",
+        action="store_true",
+        help="Fetch all pages instead of a single page",
+    )
+    map_p.add_argument(
+        "--hidden-only",
+        action="store_true",
+        help="Only include INTERNAL chargers hidden by the app",
+    )
+    map_p.add_argument(
+        "--format",
+        choices=["kml", "text"],
+        default="kml",
+        help="Output format when --json is not set (default: kml)",
+    )
+    map_p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        type=Path,
+        help="Write output to file instead of stdout",
+    )
+
     help_p = add_subcommand(
         "help",
         help="Show help for readyhome or a specific command",
@@ -675,6 +732,21 @@ def _format_connector(conn: Connector) -> str:
     if conn.cp:
         station = conn.cp.public_name or conn.cp.label or conn.cp.id
         parts.append(station)
+    return " | ".join(parts)
+
+
+def _format_charging_point(cp: ChargingPoint) -> str:
+    parts = [cp.public_name or cp.label or cp.id]
+    if cp.access_type:
+        parts.append(cp.access_type)
+    if cp.status:
+        parts.append(cp.status)
+    if cp.latitude is not None and cp.longitude is not None:
+        parts.append(f"{cp.latitude:.6f},{cp.longitude:.6f}")
+    if cp.address or cp.city:
+        parts.append(", ".join(x for x in (cp.address, cp.city) if x))
+    parts.append(f"connectors={len(cp.connectors)}")
+    parts.append(f"id={cp.id}")
     return " | ".join(parts)
 
 
@@ -847,6 +919,49 @@ def _execute_command(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                         )
                         return 1
                     result = matched
+            elif args.command == "map":
+                cps = client.get_charging_points(
+                    args.lat,
+                    args.lon,
+                    args.radius,
+                    limit=args.limit,
+                    offset=args.offset,
+                    ignore_marketing_configuration=True,
+                    hidden_only=args.hidden_only,
+                    fetch_all=args.all_pages,
+                )
+                if args.as_json:
+                    output_text = json.dumps(_serialize(cps), indent=2) + "\n"
+                elif args.format == "text":
+                    output_text = (
+                        "\n".join(_format_charging_point(cp) for cp in cps) + "\n"
+                        if cps
+                        else "No items found.\n"
+                    )
+                else:
+                    output_text = charging_points_to_kml(cps)
+
+                if args.output:
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    args.output.write_text(output_text, encoding="utf-8")
+                    print(f"Wrote {len(cps)} charging point(s) to {args.output}")
+                else:
+                    sys.stdout.write(output_text)
+
+                current_tokens = (
+                    client.session_token,
+                    client.refresh_token,
+                    client.anon_session_token,
+                    client.anon_refresh_token,
+                )
+                if current_tokens != (
+                    session_token,
+                    refresh_token,
+                    anon_session_token,
+                    anon_refresh_token,
+                ):
+                    _save_tokens(args.token_file, client)
+                return 0
             else:
                 _ensure_authenticated(client, args)
 

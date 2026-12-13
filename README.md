@@ -103,6 +103,15 @@ uv run readyhome connector --evse-id "CH*WWZ*E123456"
 uv run readyhome connector --evse-id "CH*WWZ*E123456" --evse-id "CH*WWZ*E123457"
 ```
 
+### Export nearby charge points as KML (anonymous auth only)
+
+Queries `cpsPagedLocationBased` with `ignoreMarketingConfiguration=true` (including hidden `INTERNAL` chargers) and exports a KML file importable into Google My Maps:
+
+```bash
+uv run readyhome map --lat 47.1662 --lon 8.5155 --radius 5000 --hidden-only -o chargers.kml
+uv run readyhome map --lat 47.1662 --lon 8.5155 --all-pages --format text
+```
+
 ### Check your active charging status (user auth)
 
 Shows your currently active charging session(s) (requires user login):

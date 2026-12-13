@@ -12,6 +12,7 @@ from .exceptions import (
     GraphQLError,
     ReadyHomeError,
 )
+from .kml import charging_points_to_kml
 from .models import (
     ChargeLog,
     ChargerStatus,
@@ -52,6 +53,7 @@ __all__ = [
     "RemoteStartResult",
     "RemoteStopResult",
     "SessionTokens",
+    "charging_points_to_kml",
     "extract_evse_id",
     "normalize_evse_id",
 ]
