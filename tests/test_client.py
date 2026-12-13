@@ -879,6 +879,28 @@ class TestCli(unittest.TestCase):
             self.assertIn("Garage Spot", out)
             self.assertIn("id=log-1", out)
 
+    def test_connector_and_cp_queries_ignore_marketing_configuration(self) -> None:
+        from pyreadyhome import queries
+
+        for query_str in (queries.CONNECTOR_BY_ID, queries.CONNECTOR_FOR_EVSEID, queries.CP_BY_ID):
+            self.assertIn("ignoreMarketingConfiguration: true", query_str)
+            self.assertNotIn("ignoreMarketingConfiguration: false", query_str)
+
+        mock_session = MagicMock()
+        client = ReadyHomeClient(session=mock_session, session_token="sess")
+        mock_session.post.side_effect = [
+            _mock_response(200, {"data": {"connector": {"id": "conn-1"}}}),
+            _mock_response(200, {"data": {"connectorByEvseId": {"id": "conn-1"}}}),
+            _mock_response(200, {"data": {"cp": {"id": "cp-1"}}}),
+        ]
+
+        client.get_connector("conn-1")
+        client.get_connector_by_evse_id("CH*WWZ*E1001")
+        client.get_charging_point("cp-1")
+
+        for call in mock_session.post.call_args_list:
+            self.assertIn("ignoreMarketingConfiguration: true", call.kwargs["json"]["query"])
+
 
 if __name__ == "__main__":
     unittest.main()

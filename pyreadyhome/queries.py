@@ -22,7 +22,7 @@ USERDATA = (
 
 CONNECTOR_FOR_EVSEID = (
     "query connectorForEvseid($evseId: String!) { "
-    "connectorByEvseId(evseId: $evseId, ignoreMarketingConfiguration: false) { "
+    "connectorByEvseId(evseId: $evseId, ignoreMarketingConfiguration: true) { "
     "__typename ...BaseConnector cp { __typename ...BaseChargingPoint } } }  "
     "fragment BaseConnector on Connector { id label evseId status { simple } "
     "connectorType { id label chargePointType maxPowerRating plugType standard } sortOrder }  "
@@ -33,14 +33,14 @@ CONNECTOR_FOR_EVSEID = (
 
 CONNECTOR_BY_ID = (
     "query connectorById($conId: ID!) { "
-    "connector(id: $conId, ignoreMarketingConfiguration: false) { __typename ...BaseConnector } }  "
+    "connector(id: $conId, ignoreMarketingConfiguration: true) { __typename ...BaseConnector } }  "
     "fragment BaseConnector on Connector { id label evseId status { simple } "
     "connectorType { id label chargePointType maxPowerRating plugType standard } sortOrder }"
 )
 
 CP_BY_ID = (
     "query cpById($cpId: ID!) { "
-    "cp(id: $cpId, ignoreMarketingConfiguration: false) { "
+    "cp(id: $cpId, ignoreMarketingConfiguration: true) { "
     "__typename ...BaseChargingPoint ...DetailChargingPoint } }  "
     "fragment BaseConnector on Connector { id label evseId status { simple } "
     "connectorType { id label chargePointType maxPowerRating plugType standard } sortOrder }  "

@@ -39,7 +39,9 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 - **Active Sessions & History (`ActiveChargingsApi`, `ChargingHistoryApi`):**
   - `chargeLogs($pagination: PaginationFilter, $type: ChargeLogType, $filter: ChargelogFilter)` with `pagination={"limit": 50, "offset": 0}`, `type="contact"`. Note the GraphQL field argument is named `filters: $filter` even though the operation variable is `$filter`.
   - `ActiveChargingsApi` passes `filter={"status": "started"}` (running sessions only); `ChargingHistoryApi` passes `filter={"status": "stopped"}` (completed sessions). Omitting `filter` returns both.
-  - **Live API edge cases:** `BaseConnector.sortOrder` may be returned as a numeric string (e.g. `"1"`) rather than an integer (`Connector.from_dict` coerces it via `_parse_optional_int`), and `ChargeLog.connector.evseId` can be `null`.
+  - **Live API edge cases:**
+    - `connectorById`, `connectorForEvseid`, and `cpById` in the APK hardcode `ignoreMarketingConfiguration: false`, which fails with `404 / CONNECTOR_FETCH_FAILED` for `accessType: INTERNAL` residential wallboxes on `connector(id: ...)`. `queries.py` sets `ignoreMarketingConfiguration: true` in `CONNECTOR_BY_ID`, `CONNECTOR_FOR_EVSEID`, and `CP_BY_ID`.
+    - `BaseConnector.sortOrder` may be returned as a numeric string (e.g. `"1"`) rather than an integer (`Connector.from_dict` coerces it via `_parse_optional_int`), and `ChargeLog.connector.evseId` can be `null`.
 - **Stop Charging (`ChargingStopViewModel`, `ChargeLogConverter`, `StartStopChargingApi`):**
   - **Tricky edge case:** `stopCharging($transactionID: String)` calls `remoteStop(transaction: $transactionID)`. In `ChargeLogConverter`, `BaseChargeLog.id` is mapped to `ChargeLog.uid` (while `BaseChargeLog.sessionId` is mapped to `ChargeLog.sessionID`), and `ChargingStopViewModel` passes `ChargeLog.uid` to `stopCharging`. Therefore `$transactionID` **must** be `ChargeLog.id`, **not** `ChargeLog.session_id`.
 

@@ -116,6 +116,7 @@ Headers sent by the app (`UserAgentInterceptor` + `RequestAuthInterceptor`):
 
 ### Observed Live API Quirks
 
+- **`ignoreMarketingConfiguration: true` required for private/residential (`INTERNAL`) connectors:** The Android APK hardcodes `ignoreMarketingConfiguration: false` in `connectorById`, `connectorForEvseid`, and `cpById`. On the live WWZ backend, calling `connector(id: ..., ignoreMarketingConfiguration: false)` on an `accessType: INTERNAL` wallbox returns HTTP `200` with GraphQL error `404 / CONNECTOR_FETCH_FAILED` (`Could not find a connector with ID: ...`) because the charger is not publicly marketed. `pyreadyhome` sets `ignoreMarketingConfiguration: true` in `CONNECTOR_BY_ID`, `CONNECTOR_FOR_EVSEID`, and `CP_BY_ID` so private chargers resolve cleanly.
 - `BaseConnector.sortOrder` is returned by the live API as a numeric string (e.g. `"1"`) rather than a JSON integer; `Connector.from_dict()` coerces it via `_parse_optional_int()`.
 - `ChargeLog.connector.evseId` can be `null` on `chargeLogs` responses even when `connector.id` and `connector.cp` are populated.
 - GraphQL responses can contain partial `data` alongside non-fatal `errors` entries; `ReadyHomeClient._execute()` only raises `GraphQLError` when `errors` is non-empty and `data` is missing or all top-level fields are `null`.
@@ -140,9 +141,9 @@ All 59 Apollo GraphQL operations compiled into `classes2.dex` are listed below, 
 
 | Operation | Type | Root Field & Variables | Returns / Fragments | `pyreadyhome` Coverage |
 | --- | --- | --- | --- | --- |
-| `connectorForEvseid` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, `cp { ...BaseChargingPoint }` | `ReadyHomeClient.get_connector_by_evse_id()`, `status`/`cards`/`start`/`stop --evse-id` |
-| `connectorById` | `query` | `connector(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseConnector` | `ReadyHomeClient.get_connector()`, `status`/`stop --connector-id` |
-| `cpById` | `query` | `cp(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseChargingPoint`, `...DetailChargingPoint` | `ReadyHomeClient.get_charging_point()` (library only) |
+| `connectorForEvseid` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, `cp { ...BaseChargingPoint }` | `ReadyHomeClient.get_connector_by_evse_id()` (overrides `ignoreMarketingConfiguration: true`), `status`/`cards`/`start`/`stop --evse-id` |
+| `connectorById` | `query` | `connector(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseConnector` | `ReadyHomeClient.get_connector()` (overrides `ignoreMarketingConfiguration: true`), `status`/`stop --connector-id` |
+| `cpById` | `query` | `cp(id: ID!, ignoreMarketingConfiguration: false)` | `...BaseChargingPoint`, `...DetailChargingPoint` | `ReadyHomeClient.get_charging_point()` (library only; overrides `ignoreMarketingConfiguration: true`) |
 | `cpCapabilities` | `query` | `cpCapabilities(id: String!)` | `{ hasRemoteCommands }` | `ReadyHomeClient.has_remote_commands()` (library only) |
 | `connectorByEvse` | `query` | `connectorByEvseId(evseId: String!, ignoreMarketingConfiguration: false)` | `...BaseConnector`, slim `cp` subset | Not implemented (`connectorForEvseid` covers this) |
 | `connectors` | `query` | `connectorsPaged(pagination: PaginationFilter, ignoreMarketingConfiguration: false)` | `pagination`, `data { ...BaseConnector }` | Not implemented (map/discovery out of scope) |
