@@ -95,18 +95,18 @@ uv run readyhome connector --connector-id "CONNECTOR_ID"
 uv run readyhome connector --evse-id "CH*WWZ*E123456"
 ```
 
-### Check charger & active session status (user auth)
+### Check your active charging status (user auth)
 
-Combines anonymous connector lookup with your active session status (requires user login):
+Shows your currently active charging session(s) (requires user login):
 
 ```bash
-uv run readyhome status --evse-id "CH*WWZ*E123456"
+uv run readyhome status
 ```
 
 Add `--json` before the subcommand for machine-readable JSON output:
 
 ```bash
-uv run readyhome --json status --evse-id "CH*WWZ*E123456"
+uv run readyhome --json status
 ```
 
 ### List charging sessions (active and history)

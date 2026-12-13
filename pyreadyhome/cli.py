@@ -80,7 +80,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "examples:\n"
             "  readyhome login\n"
             '  readyhome connector --evse-id "CH*WWZ*E123456"\n'
-            '  readyhome status --evse-id "https://qr.wwz.ch/CH*WWZ*E123456"\n'
+            "  readyhome status\n"
             "  readyhome sessions --status started\n"
             '  readyhome start --evse-id "CH*WWZ*E123456"\n'
             "  readyhome stop --all\n\n"
@@ -184,20 +184,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="EVSE-ID or scanned QR code text/URL",
     )
 
-    status_p = subparsers.add_parser(
+    subparsers.add_parser(
         "status",
-        help="Show connector status and active session (user auth)",
+        help="Show your active charging status (user auth)",
         description=(
-            "Fetch connector details alongside any active charging session for that connector. "
-            "Requires user authentication for active session lookup."
+            "Show your currently active charging session(s), if any. "
+            "Requires user authentication."
         ),
-    )
-    status_grp = status_p.add_mutually_exclusive_group(required=True)
-    status_grp.add_argument("--connector-id", metavar="ID", help="Internal connector ID")
-    status_grp.add_argument(
-        "--evse-id",
-        metavar="EVSE_OR_QR",
-        help="EVSE-ID or scanned QR code text/URL",
     )
 
     sessions_p = subparsers.add_parser(
@@ -375,7 +368,7 @@ def _format_charge_log(log: ChargeLog) -> str:
     return " | ".join(parts)
 
 
-def _print_result(result: Any, *, as_json: bool) -> None:
+def _print_result(result: Any, *, as_json: bool, empty_message: str = "No items found.") -> None:
     if as_json:
         print(json.dumps(_serialize(result), indent=2))
         return
@@ -407,7 +400,7 @@ def _print_result(result: Any, *, as_json: bool) -> None:
 
     if isinstance(result, list):
         if not result:
-            print("No items found.")
+            print(empty_message)
             return
         for item in result:
             if isinstance(item, ChargeLog):
@@ -505,10 +498,7 @@ def _execute_command(args: argparse.Namespace) -> int:
                 _ensure_authenticated(client, args)
 
                 if args.command == "status":
-                    result = client.get_charger_status(
-                        connector_id=args.connector_id,
-                        evse_id=args.evse_id,
-                    )
+                    result = client.get_active_sessions()
                 elif args.command == "sessions":
                     result = client.get_charge_history(
                         limit=args.limit,
@@ -560,7 +550,15 @@ def _execute_command(args: argparse.Namespace) -> int:
             ):
                 _save_tokens(args.token_file, client)
 
-            _print_result(result, as_json=args.as_json)
+            _print_result(
+                result,
+                as_json=args.as_json,
+                empty_message=(
+                    "Not charging (no active sessions)."
+                    if args.command == "status"
+                    else "No items found."
+                ),
+            )
             return 0
     except ReadyHomeError as exc:
         print(f"Error: {exc}", file=sys.stderr)

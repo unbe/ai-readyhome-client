@@ -690,8 +690,12 @@ class TestCli(unittest.TestCase):
     def test_cli_login_token_file_permissions_and_status_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             token_path = Path(tmpdir) / "tokens.json"
+            stdout = io.StringIO()
 
-            with patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls:
+            with (
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(stdout),
+            ):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = None
                 instance.refresh_token = None
@@ -706,12 +710,7 @@ class TestCli(unittest.TestCase):
                     return SessionTokens("cli-sess", "cli-ref")
 
                 instance.login.side_effect = fake_login
-                from pyreadyhome.models import ChargerStatus, Connector
-
-                instance.get_charger_status.return_value = ChargerStatus(
-                    connector=Connector(id="conn-1", evse_id="CH*WWZ*E1001", status="Available"),
-                    active_session=None,
-                )
+                instance.get_active_sessions.return_value = []
 
                 code = cli.main(
                     [
@@ -723,17 +722,62 @@ class TestCli(unittest.TestCase):
                         str(token_path),
                         "--json",
                         "status",
-                        "--evse-id",
-                        "CH*WWZ*E1001",
                     ]
                 )
 
             self.assertEqual(code, 0)
+            instance.get_active_sessions.assert_called_once_with()
+            self.assertEqual(json.loads(stdout.getvalue()), [])
             self.assertTrue(token_path.exists())
             mode = stat.S_IMODE(os.stat(token_path).st_mode)
             self.assertEqual(mode, 0o600)
             saved = json.loads(token_path.read_text(encoding="utf-8"))
             self.assertEqual(saved, {"session_token": "cli-sess", "refresh_token": "cli-ref"})
+
+    def test_cli_status_human_output_and_rejects_connector_flags(self) -> None:
+        from pyreadyhome.models import ChargeLog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            token_path = Path(tmpdir) / "tokens.json"
+            token_path.write_text(
+                json.dumps({"session_token": "cli-sess", "refresh_token": "cli-ref"}),
+                encoding="utf-8",
+            )
+
+            with patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls:
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = "cli-sess"
+                instance.refresh_token = "cli-ref"
+                instance.anon_session_token = None
+                instance.anon_refresh_token = None
+
+                instance.get_active_sessions.return_value = []
+                out_empty = io.StringIO()
+                with contextlib.redirect_stdout(out_empty):
+                    code = cli.main(["--token-file", str(token_path), "status"])
+                self.assertEqual(code, 0)
+                self.assertEqual(out_empty.getvalue().strip(), "Not charging (no active sessions).")
+
+                instance.get_active_sessions.return_value = [
+                    ChargeLog(
+                        id="log-1",
+                        status="started",
+                        date_start="2026-12-13T12:00:00.000Z",
+                        energy_consumption=4.2,
+                    )
+                ]
+                out_active = io.StringIO()
+                with contextlib.redirect_stdout(out_active):
+                    code = cli.main(["--token-file", str(token_path), "status"])
+                self.assertEqual(code, 0)
+                self.assertIn("[started]", out_active.getvalue())
+                self.assertIn("4.200 kWh", out_active.getvalue())
+                self.assertIn("id=log-1", out_active.getvalue())
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+                cli.main(["status", "--evse-id", "CH*WWZ*E1001"])
+            self.assertEqual(ctx.exception.code, 2)
 
     def test_cli_ask_password_prompts_and_logs_in(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "READYHOME_TOKEN_FILE"}
