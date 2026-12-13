@@ -93,10 +93,14 @@ Add `--json` before the subcommand for machine-readable JSON output:
 uv run readyhome --json status --evse-id "CH*WWZ*E123456"
 ```
 
-### List active charging sessions
+### List charging sessions (active and history)
+
+By default `sessions` lists both active and completed sessions (`--status all`, `--limit 50`, `--offset 0`):
 
 ```bash
 uv run readyhome sessions
+uv run readyhome sessions --status started
+uv run readyhome sessions --status stopped --limit 10 --offset 0
 ```
 
 ### List available payment cards / tags

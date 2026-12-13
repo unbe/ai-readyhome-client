@@ -565,7 +565,7 @@ class TestCli(unittest.TestCase):
                 return SessionTokens("cli-sess", "cli-ref")
 
             instance.login.side_effect = fake_login
-            instance.get_active_sessions.return_value = []
+            instance.get_charge_history.return_value = []
 
             code = cli.main(["--username", "u@example.com", "--ask-password", "sessions"])
 
@@ -630,7 +630,7 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = "saved-sess"
                 instance.refresh_token = "saved-ref"
-                instance.get_active_sessions.return_value = []
+                instance.get_charge_history.return_value = []
 
                 code = cli.main(
                     [
@@ -667,7 +667,7 @@ class TestCli(unittest.TestCase):
                     return SessionTokens("def-sess", "def-ref")
 
                 instance.login.side_effect = fake_login
-                instance.get_active_sessions.return_value = []
+                instance.get_charge_history.return_value = []
 
                 code = cli.main(["--username", "u@example.com", "--password", "pw", "sessions"])
 
@@ -683,7 +683,7 @@ class TestCli(unittest.TestCase):
                 instance = mock_cls.return_value.__enter__.return_value
                 instance.session_token = "def-sess"
                 instance.refresh_token = "def-ref"
-                instance.get_active_sessions.return_value = []
+                instance.get_charge_history.return_value = []
 
                 code2 = cli.main(["sessions"])
 
@@ -808,6 +808,76 @@ class TestCli(unittest.TestCase):
 
         self.assertEqual(code, 1)
         instance.login.assert_not_called()
+
+    def test_connector_from_dict_coerces_string_sort_order(self) -> None:
+        from pyreadyhome.models import Connector
+
+        self.assertEqual(Connector.from_dict({"id": "c1", "sortOrder": "1"}).sort_order, 1)
+        self.assertEqual(Connector.from_dict({"id": "c2", "sortOrder": 2}).sort_order, 2)
+        self.assertIsNone(Connector.from_dict({"id": "c3", "sortOrder": "bad"}).sort_order)
+        self.assertIsNone(Connector.from_dict({"id": "c4", "sortOrder": None}).sort_order)
+
+    def test_cli_sessions_filters_and_formatting(self) -> None:
+        from pyreadyhome.models import ChargeLog, ChargingPoint, Connector
+
+        sample_log = ChargeLog(
+            id="log-1",
+            status="stopped",
+            connector=Connector(
+                id="conn-1",
+                evse_id=None,
+                sort_order=1,
+                cp=ChargingPoint(id="cp-1", public_name="Garage Spot"),
+            ),
+            date_start="2026-12-12T13:19:18.000Z",
+            date_end="2026-12-12T14:55:10.000Z",
+            energy_consumption=16.737,
+            gross_amount=4.48,
+            currency="CHF",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            token_path = Path(tmpdir) / ".readyhome.json"
+            token_path.write_text(
+                json.dumps({"session_token": "sess", "refresh_token": "ref"}),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with (
+                patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+                contextlib.redirect_stdout(stdout),
+            ):
+                instance = mock_cls.return_value.__enter__.return_value
+                instance.session_token = "sess"
+                instance.refresh_token = "ref"
+                instance.get_charge_history.return_value = [sample_log]
+
+                code_default = cli.main(["sessions"])
+                code_started = cli.main(["sessions", "--status", "started", "--limit", "10", "--offset", "5"])
+                code_stopped = cli.main(["sessions", "--status", "stopped"])
+
+            self.assertEqual(code_default, 0)
+            self.assertEqual(code_started, 0)
+            self.assertEqual(code_stopped, 0)
+            self.assertEqual(
+                instance.get_charge_history.call_args_list[0].kwargs,
+                {"limit": 50, "offset": 0, "status": None},
+            )
+            self.assertEqual(
+                instance.get_charge_history.call_args_list[1].kwargs,
+                {"limit": 10, "offset": 5, "status": "started"},
+            )
+            self.assertEqual(
+                instance.get_charge_history.call_args_list[2].kwargs,
+                {"limit": 50, "offset": 0, "status": "stopped"},
+            )
+            out = stdout.getvalue()
+            self.assertIn("[stopped]", out)
+            self.assertIn("16.737 kWh", out)
+            self.assertIn("4.48 CHF", out)
+            self.assertIn("Garage Spot", out)
+            self.assertIn("id=log-1", out)
 
 
 if __name__ == "__main__":

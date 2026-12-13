@@ -15,6 +15,19 @@ def _extract_simple_status(value: Any) -> str | None:
     return None
 
 
+def _parse_optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 @dataclass(frozen=True)
 class SessionTokens:
     """Authentication token pair returned by initSession / renewSession."""
@@ -108,7 +121,7 @@ class Connector:
             evse_id=data.get("evseId"),
             status=_extract_simple_status(data.get("status")),
             connector_type=ConnectorType.from_dict(data.get("connectorType")),
-            sort_order=data.get("sortOrder"),
+            sort_order=_parse_optional_int(data.get("sortOrder")),
             cp=ChargingPoint.from_dict(cp_data) if cp_data else None,
         )
 

@@ -13,7 +13,7 @@ from typing import Any, Sequence
 
 from .client import ReadyHomeClient
 from .exceptions import ReadyHomeError
-from .models import SessionTokens
+from .models import ChargeLog, SessionTokens
 
 DEFAULT_TOKEN_FILE = Path(".readyhome.json")
 
@@ -118,7 +118,28 @@ def _build_parser() -> argparse.ArgumentParser:
     status_grp.add_argument("--connector-id", help="Internal connector ID")
     status_grp.add_argument("--evse-id", help="EVSE-ID or scanned QR code text/URL")
 
-    subparsers.add_parser("sessions", help="List currently active charging sessions")
+    sessions_p = subparsers.add_parser(
+        "sessions",
+        help="List charging sessions (active and history)",
+    )
+    sessions_p.add_argument(
+        "--status",
+        choices=["all", "started", "stopped"],
+        default="all",
+        help="Filter by session status (default: all)",
+    )
+    sessions_p.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Maximum number of sessions to return (default: 50)",
+    )
+    sessions_p.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Pagination offset (default: 0)",
+    )
 
     cards_p = subparsers.add_parser("cards", help="List available payment cards/tags")
     cards_grp = cards_p.add_mutually_exclusive_group(required=False)
@@ -191,6 +212,31 @@ def _ensure_authenticated(client: ReadyHomeClient, args: argparse.Namespace) -> 
     )
 
 
+def _format_charge_log(log: ChargeLog) -> str:
+    parts = [f"[{log.status or 'unknown'}]"]
+    if log.date_start and log.date_end:
+        parts.append(f"{log.date_start} -> {log.date_end}")
+    elif log.date_start:
+        parts.append(log.date_start)
+
+    if log.energy_consumption is not None:
+        parts.append(f"{log.energy_consumption:.3f} kWh")
+    if log.gross_amount is not None:
+        cost = f"{log.gross_amount:.2f}"
+        if log.currency:
+            cost = f"{cost} {log.currency}"
+        parts.append(cost)
+
+    if log.connector:
+        if log.connector.cp:
+            station = log.connector.cp.public_name or log.connector.cp.label or log.connector.cp.id
+            parts.append(station)
+        parts.append(f"connector={log.connector.evse_id or log.connector.id}")
+
+    parts.append(f"id={log.id}")
+    return " | ".join(parts)
+
+
 def _print_result(result: Any, *, as_json: bool) -> None:
     if as_json:
         print(json.dumps(_serialize(result), indent=2))
@@ -210,12 +256,19 @@ def _print_result(result: Any, *, as_json: bool) -> None:
             print("Session:   none")
         return
 
+    if isinstance(result, ChargeLog):
+        print(_format_charge_log(result))
+        return
+
     if isinstance(result, list):
         if not result:
             print("No items found.")
             return
         for item in result:
-            print(item)
+            if isinstance(item, ChargeLog):
+                print(_format_charge_log(item))
+            else:
+                print(item)
         return
 
     print(result)
@@ -256,7 +309,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     evse_id=args.evse_id,
                 )
             elif args.command == "sessions":
-                result = client.get_active_sessions()
+                result = client.get_charge_history(
+                    limit=args.limit,
+                    offset=args.offset,
+                    status=None if args.status == "all" else args.status,
+                )
             elif args.command == "cards":
                 if args.connector_id:
                     result = client.get_available_cards(args.connector_id)
