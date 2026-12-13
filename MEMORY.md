@@ -56,6 +56,7 @@ Source of truth for the protocol reverse-engineered from `readyhome+_3.5.0_APKPu
 - `models.py`: frozen dataclasses with defensive `.from_dict()` constructors.
 - `client.py`: `ReadyHomeClient` with `requests.Session`, explicit `AuthScope` enforcement (`INIT`/`ANONYMOUS`/`USER`), side-by-side token refresh, status/session queries, and start/stop orchestration.
 - `cli.py`: `readyhome` CLI with `--token-file` (default `./.readyhome.json`, storing both user and anonymous tokens side by side with `0600` permissions), `--json`, `login` (`--anonymous`), `connector` (anonymous-only), `status`, `sessions` (`--status {all,started,stopped}`, `--limit`, `--offset`), `cards`, `start`, and `stop` subcommands.
+- `custom_components/readyhome/`: Home Assistant custom integration (`cloud_polling`, UI `ConfigFlow` + `OptionsFlow`, `ReadyHomeDataUpdateCoordinator`, `ReadyHomeConnectorStatusSensor` enum sensor). Currently monitors connector status only using anonymous auth (`get_connector_by_evse_id` / `get_connector`).
 
 ## Packaging & Tooling (`uv`)
 

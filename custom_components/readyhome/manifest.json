@@ -1,0 +1,10 @@
+{
+  "domain": "readyhome",
+  "name": "WWZ readyhome+",
+  "codeowners": ["@unbe"],
+  "config_flow": true,
+  "documentation": "https://github.com/unbe/pyreadyhome",
+  "iot_class": "cloud_polling",
+  "requirements": ["pyreadyhome>=0.2.0"],
+  "version": "0.2.0"
+}

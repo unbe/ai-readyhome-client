@@ -1,0 +1,38 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "WWZ readyhome+ Connectors",
+        "description": "Enter one or more EVSE-IDs, QR code URLs, or internal connector IDs to monitor (comma- or newline-separated). Uses anonymous API access; no account login is required.",
+        "data": {
+          "connectors": "Connectors (EVSE-ID, QR URL, or ID)",
+          "scan_interval": "Polling interval (seconds)"
+        }
+      }
+    },
+    "error": {
+      "no_connectors": "Enter at least one connector ID, EVSE-ID, or QR URL.",
+      "connector_not_found": "One or more connectors could not be found.",
+      "cannot_connect": "Failed to connect to the WWZ readyhome+ API.",
+      "unknown": "Unexpected error while validating connectors."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure WWZ readyhome+ Connectors",
+        "description": "Update the monitored connectors (comma- or newline-separated) or polling interval.",
+        "data": {
+          "connectors": "Connectors (EVSE-ID, QR URL, or ID)",
+          "scan_interval": "Polling interval (seconds)"
+        }
+      }
+    },
+    "error": {
+      "no_connectors": "Enter at least one connector ID, EVSE-ID, or QR URL.",
+      "connector_not_found": "One or more connectors could not be found.",
+      "cannot_connect": "Failed to connect to the WWZ readyhome+ API.",
+      "unknown": "Unexpected error while validating connectors."
+    }
+  }
+}
