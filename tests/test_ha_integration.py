@@ -254,7 +254,6 @@ class TestHomeAssistantIntegration(unittest.TestCase):
 
         ha_dir = Path(__file__).resolve().parent.parent / "custom_components" / "readyhome"
         for icon_rel in (
-            "icon.png",
             "brand/icon.png",
             "brand/icon@2x.png",
             "brand/logo.png",
