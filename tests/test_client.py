@@ -1469,6 +1469,93 @@ class TestCli(unittest.TestCase):
         self.assertIn(resp.text, err)
         self.assertEqual(logging.getLogger("pyreadyhome").handlers, [])
 
+    def test_cli_connector_batch_and_missing_args(self) -> None:
+        from pyreadyhome.models import ChargingPoint, Connector
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
+            cli.main(["connector"])
+        self.assertEqual(ctx.exception.code, 2)
+
+        c1 = Connector(
+            id="conn-1",
+            evse_id="CH*WWZ*E1001",
+            status="Available",
+            cp=ChargingPoint(id="cp-1", public_name="Garage 1"),
+        )
+        c2 = Connector(id="conn-2", evse_id="CH*WWZ*E1002", status="Occupied")
+        c_unrequested = Connector(id="conn-3", evse_id="CH*WWZ*E1003", status="Faulted")
+
+        stdout = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+            contextlib.redirect_stdout(stdout),
+        ):
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = "anon-sess"
+            instance.anon_refresh_token = "anon-ref"
+            instance.get_connectors_batch.return_value = {
+                "conn-1": c1,
+                "conn-2": c2,
+                "conn-3": c_unrequested,
+            }
+
+            code = cli.main(
+                [
+                    "connector",
+                    "--evse-id",
+                    "CH*WWZ*E1001",
+                    "--connector-id",
+                    "conn-2",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        instance.get_connectors_batch.assert_called_once_with(
+            connector_ids=["conn-2"],
+            evse_ids=["CH*WWZ*E1001"],
+        )
+        out_lines = stdout.getvalue().strip().splitlines()
+        self.assertEqual(
+            out_lines,
+            [
+                "CH*WWZ*E1001 (id=conn-1) | Available | Garage 1",
+                "CH*WWZ*E1002 (id=conn-2) | Occupied",
+            ],
+        )
+
+        json_out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            contextlib.chdir(tmpdir),
+            patch("pyreadyhome.cli.ReadyHomeClient") as mock_cls,
+            contextlib.redirect_stdout(json_out),
+        ):
+            instance = mock_cls.return_value.__enter__.return_value
+            instance.session_token = None
+            instance.refresh_token = None
+            instance.anon_session_token = "anon-sess"
+            instance.anon_refresh_token = "anon-ref"
+            instance.get_connectors_batch.return_value = {"conn-1": c1, "conn-2": c2}
+
+            code_json = cli.main(
+                [
+                    "--json",
+                    "connector",
+                    "--evse-id",
+                    "CH*WWZ*E1001",
+                    "--evse-id",
+                    "CH*WWZ*E1002",
+                ]
+            )
+        self.assertEqual(code_json, 0)
+        parsed = json.loads(json_out.getvalue())
+        self.assertEqual([item["id"] for item in parsed], ["conn-1", "conn-2"])
+
 
 if __name__ == "__main__":
     unittest.main()

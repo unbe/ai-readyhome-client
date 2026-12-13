@@ -17,8 +17,9 @@ from typing import Any, Sequence
 
 from ._version import __version__
 from .client import ReadyHomeClient
-from .exceptions import ReadyHomeError
+from .exceptions import ConnectorNotFoundError, ReadyHomeError
 from .models import ChargeLog, Connector
+from .qr import normalize_evse_id
 
 DEFAULT_TOKEN_FILE = Path(".readyhome.json")
 
@@ -449,16 +450,24 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
         help="Inspect connector specs and live status (anon auth)",
         description=(
             "Fetch connector specifications, charge-point details, and live availability "
-            "by internal connector ID, EVSE-ID, or scanned QR URL. Uses anonymous auth only "
-            "(auto-acquires an anonymous token if needed)."
+            "by internal connector ID, EVSE-ID, or scanned QR URL. Pass --connector-id or "
+            "--evse-id multiple times to batch them into a single GraphQL request. Uses "
+            "anonymous auth only (auto-acquires an anonymous token if needed)."
         ),
     )
-    connector_grp = connector_p.add_mutually_exclusive_group(required=True)
-    connector_grp.add_argument("--connector-id", metavar="ID", help="Internal connector ID")
-    connector_grp.add_argument(
+    connector_p.add_argument(
+        "--connector-id",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="Internal connector ID (repeatable)",
+    )
+    connector_p.add_argument(
         "--evse-id",
+        action="append",
+        default=[],
         metavar="EVSE_OR_QR",
-        help="EVSE-ID or scanned QR code text/URL",
+        help="EVSE-ID or scanned QR code text/URL (repeatable)",
     )
 
     add_subcommand(
@@ -661,6 +670,14 @@ def _format_charge_log(log: ChargeLog) -> str:
     return " | ".join(parts)
 
 
+def _format_connector(conn: Connector) -> str:
+    parts = [f"{conn.evse_id or conn.id} (id={conn.id})", conn.status or "unknown"]
+    if conn.cp:
+        station = conn.cp.public_name or conn.cp.label or conn.cp.id
+        parts.append(station)
+    return " | ".join(parts)
+
+
 def _print_result(result: Any, *, as_json: bool, empty_message: str = "No items found.") -> None:
     if as_json:
         print(json.dumps(_serialize(result), indent=2))
@@ -698,6 +715,8 @@ def _print_result(result: Any, *, as_json: bool, empty_message: str = "No items 
         for item in result:
             if isinstance(item, ChargeLog):
                 print(_format_charge_log(item))
+            elif isinstance(item, Connector):
+                print(_format_connector(item))
             else:
                 print(item)
         return
@@ -787,10 +806,31 @@ def _execute_command(args: argparse.Namespace, parser: argparse.ArgumentParser) 
                 return 0
 
             if args.command == "connector":
-                if args.connector_id:
-                    result: Any = client.get_connector(args.connector_id)
+                connector_ids: list[str] = args.connector_id
+                evse_ids: list[str] = args.evse_id
+                if not connector_ids and not evse_ids:
+                    parser.error("connector requires at least one --connector-id or --evse-id")
+                    return 2
+                if len(connector_ids) + len(evse_ids) == 1:
+                    if connector_ids:
+                        result: Any = client.get_connector(connector_ids[0])
+                    else:
+                        result = client.get_connector_by_evse_id(evse_ids[0])
                 else:
-                    result = client.get_connector_by_evse_id(args.evse_id)
+                    batch_map = client.get_connectors_batch(
+                        connector_ids=connector_ids,
+                        evse_ids=evse_ids,
+                    )
+                    wanted_ids = set(connector_ids)
+                    wanted_evses = {normalize_evse_id(e) for e in evse_ids}
+                    matched = [
+                        c
+                        for c in batch_map.values()
+                        if c.id in wanted_ids or (c.evse_id and c.evse_id in wanted_evses)
+                    ]
+                    if not matched:
+                        raise ConnectorNotFoundError("No matching connectors found.")
+                    result = matched
             else:
                 _ensure_authenticated(client, args)
 

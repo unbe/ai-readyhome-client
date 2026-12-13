@@ -93,6 +93,7 @@ Reads connector status/metadata using an anonymous session (auto-acquired if nee
 ```bash
 uv run readyhome connector --connector-id "CONNECTOR_ID"
 uv run readyhome connector --evse-id "CH*WWZ*E123456"
+uv run readyhome connector --evse-id "CH*WWZ*E123456" --evse-id "CH*WWZ*E123457"
 ```
 
 ### Check your active charging status (user auth)
