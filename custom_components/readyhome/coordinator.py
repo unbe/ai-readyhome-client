@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import timedelta
 import logging
 from typing import Any
@@ -39,24 +38,26 @@ class ReadyHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Connector]]
         )
 
     def _fetch_connectors(self) -> dict[str, Connector]:
-        results: dict[str, Connector] = {}
-        for item in self.connectors:
-            connector_id = item["id"]
-            if connector_id in results:
-                continue
+        evse_ids: list[str] = []
+        connector_ids: list[str] = []
+        seen_cp_ids: set[str] = set()
 
+        for item in self.connectors:
+            cp_id = item.get("cp_id")
             evse_id = item.get("evse_id")
             if evse_id:
-                connector = self.client.get_connector_by_evse_id(evse_id)
+                if cp_id and cp_id in seen_cp_ids:
+                    continue
+                if cp_id:
+                    seen_cp_ids.add(cp_id)
+                evse_ids.append(evse_id)
             else:
-                connector = self.client.get_connector(connector_id)
+                connector_ids.append(item["id"])
 
-            results[connector.id] = connector
-            if connector.cp and connector.cp.connectors:
-                for sibling in connector.cp.connectors:
-                    if sibling.id not in results:
-                        results[sibling.id] = replace(sibling, cp=connector.cp)
-        return results
+        return self.client.get_connectors_batch(
+            connector_ids=connector_ids,
+            evse_ids=evse_ids,
+        )
 
     async def _async_update_data(self) -> dict[str, Connector]:
         """Fetch updated status for all configured connectors."""

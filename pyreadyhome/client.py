@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from enum import Enum
 from typing import Any
 
@@ -335,6 +336,56 @@ class ReadyHomeClient:
         if not connector_data:
             raise ConnectorNotFoundError(f"Connector not found: {connector_id}")
         return Connector.from_dict(connector_data)
+
+    def get_connectors_batch(
+        self,
+        *,
+        connector_ids: Sequence[str] = (),
+        evse_ids: Sequence[str] = (),
+    ) -> dict[str, Connector]:
+        """Fetch multiple connectors in a single aliased GraphQL request (anonymous auth)."""
+        targets: list[tuple[str, str, str]] = []
+        seen_keys: set[tuple[str, str]] = set()
+
+        for raw_evse in evse_ids:
+            evse_id = normalize_evse_id(raw_evse)
+            key = ("evse_id", evse_id)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                targets.append((f"c{len(targets)}", "evse_id", evse_id))
+
+        for connector_id in connector_ids:
+            key = ("id", connector_id)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                targets.append((f"c{len(targets)}", "id", connector_id))
+
+        if not targets:
+            return {}
+
+        query = queries.build_batch_connectors_query(
+            [(alias, kind) for alias, kind, _ in targets]
+        )
+        variables = {alias: value for alias, _, value in targets}
+        data = self._execute(
+            query,
+            variables,
+            operation_name="batchConnectors",
+            auth=AuthScope.ANONYMOUS,
+        )
+
+        results: dict[str, Connector] = {}
+        for alias, _, _ in targets:
+            connector_data = data.get(alias)
+            if not connector_data:
+                continue
+            connector = Connector.from_dict(connector_data)
+            results[connector.id] = connector
+            if connector.cp and connector.cp.connectors:
+                for sibling in connector.cp.connectors:
+                    if sibling.id not in results:
+                        results[sibling.id] = replace(sibling, cp=connector.cp)
+        return results
 
     def get_charging_point(self, cp_id: str) -> ChargingPoint:
         """Fetch charging point details by station ID (uses anonymous auth)."""

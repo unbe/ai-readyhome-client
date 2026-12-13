@@ -392,8 +392,7 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         client = MagicMock()
         c1 = Connector(id="conn-1", evse_id="CH*WWZ*E1001", status="Available")
         c2 = Connector(id="conn-2", evse_id=None, status="Occupied")
-        client.get_connector_by_evse_id.return_value = c1
-        client.get_connector.return_value = c2
+        client.get_connectors_batch.return_value = {"conn-1": c1, "conn-2": c2}
 
         coordinator = ReadyHomeDataUpdateCoordinator(
             HomeAssistant(),
@@ -402,15 +401,17 @@ class TestHomeAssistantIntegration(unittest.TestCase):
                 {"id": "conn-1", "evse_id": "CH*WWZ*E1001"},
                 {"id": "conn-2", "evse_id": None},
             ],
-            scan_interval=60,
+            scan_interval=120,
         )
 
         data = asyncio.run(coordinator._async_update_data())
         self.assertEqual(data, {"conn-1": c1, "conn-2": c2})
-        client.get_connector_by_evse_id.assert_called_once_with("CH*WWZ*E1001")
-        client.get_connector.assert_called_once_with("conn-2")
+        client.get_connectors_batch.assert_called_once_with(
+            connector_ids=["conn-2"],
+            evse_ids=["CH*WWZ*E1001"],
+        )
 
-        client.get_connector_by_evse_id.side_effect = ReadyHomeError("boom")
+        client.get_connectors_batch.side_effect = ReadyHomeError("boom")
         with self.assertRaises(UpdateFailed):
             asyncio.run(coordinator._async_update_data())
 
@@ -558,24 +559,27 @@ class TestHomeAssistantIntegration(unittest.TestCase):
         client.anon_session_token = None
         client.anon_refresh_token = None
 
-        def fake_fetch(evse_id: str) -> Connector:
+        def fake_fetch(*, connector_ids: Any = (), evse_ids: Any = ()) -> dict[str, Connector]:
             client.anon_session_token = "new-anon-s"
             client.anon_refresh_token = "new-anon-r"
-            return c1
+            return {"conn-1": c1, "conn-2": Connector(id="conn-2", label="2", evse_id="CH*WWZ*E1002", status="Occupied", cp=cp)}
 
-        client.get_connector_by_evse_id.side_effect = fake_fetch
+        client.get_connectors_batch.side_effect = fake_fetch
 
         coordinator = ReadyHomeDataUpdateCoordinator(
             hass,
             client=client,
             connectors=[
-                {"id": "conn-1", "evse_id": "CH*WWZ*E1001"},
-                {"id": "conn-2", "evse_id": "CH*WWZ*E1002"},
+                {"id": "conn-1", "evse_id": "CH*WWZ*E1001", "cp_id": "cp-1"},
+                {"id": "conn-2", "evse_id": "CH*WWZ*E1002", "cp_id": "cp-1"},
             ],
             scan_interval=120,
         )
         data = asyncio.run(coordinator._async_update_data())
-        client.get_connector_by_evse_id.assert_called_once_with("CH*WWZ*E1001")
+        client.get_connectors_batch.assert_called_once_with(
+            connector_ids=[],
+            evse_ids=["CH*WWZ*E1001"],
+        )
         self.assertEqual(data["conn-1"].status, "Available")
         self.assertEqual(data["conn-2"].status, "Occupied")
         self.assertEqual(data["conn-2"].cp, cp)

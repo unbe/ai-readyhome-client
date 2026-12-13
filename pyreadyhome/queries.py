@@ -1,5 +1,58 @@
 """GraphQL queries and mutations extracted from readyhome+ v3.5.0."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+BASE_CONNECTOR_FRAGMENT = (
+    "fragment BaseConnector on Connector { id label evseId status { simple } "
+    "connectorType { id label chargePointType maxPowerRating plugType standard } sortOrder }"
+)
+
+BASE_CHARGING_POINT_FRAGMENT = (
+    "fragment BaseChargingPoint on Cp { id label publicName latitude longitude address zip city country "
+    "status { simple } connectors { __typename ...BaseConnector } siteId isFavoured "
+    "displayAttributes { mode } information { marketingDisplay } accessType }"
+)
+
+
+def build_batch_connectors_query(targets: Sequence[tuple[str, str]]) -> str:
+    """Build a single aliased GraphQL query for multiple connectors.
+
+    Each entry in `targets` is `(alias, kind)` where `kind` is `"evse_id"` or `"id"`.
+    """
+    if not targets:
+        raise ValueError("targets must not be empty")
+
+    var_defs: list[str] = []
+    selections: list[str] = []
+    has_evse = False
+    for alias, kind in targets:
+        if kind == "evse_id":
+            has_evse = True
+            var_defs.append(f"${alias}: String!")
+            selections.append(
+                f"{alias}: connectorByEvseId(evseId: ${alias}, ignoreMarketingConfiguration: true) "
+                "{ __typename ...BaseConnector cp { __typename ...BaseChargingPoint } }"
+            )
+        elif kind == "id":
+            var_defs.append(f"${alias}: ID!")
+            selections.append(
+                f"{alias}: connector(id: ${alias}, ignoreMarketingConfiguration: true) "
+                "{ __typename ...BaseConnector }"
+            )
+        else:
+            raise ValueError(f"Unsupported connector target kind: {kind}")
+
+    fragments = [BASE_CONNECTOR_FRAGMENT]
+    if has_evse:
+        fragments.append(BASE_CHARGING_POINT_FRAGMENT)
+
+    return (
+        f"query batchConnectors({', '.join(var_defs)}) {{ {' '.join(selections)} }}  "
+        + "  ".join(fragments)
+    )
+
 INIT_SESSION = (
     "mutation initSession($username: String!, $password: String!) { "
     "initSession(username: $username, password: $password) { "

@@ -170,6 +170,50 @@ class TestReadyHomeClient(unittest.TestCase):
         with self.assertRaises(ConnectorNotFoundError):
             self.client.get_connector_by_evse_id("CH*WWZ*E9999")
 
+    def test_get_connectors_batch_single_request_and_partial_errors(self) -> None:
+        self.client.anon_session_token = "anon-sess"
+        self.assertEqual(self.client.get_connectors_batch(), {})
+        self.mock_session.post.assert_not_called()
+
+        self.mock_session.post.return_value = _mock_response(
+            200,
+            {
+                "errors": [{"message": "Could not find a connector with ID: missing"}],
+                "data": {
+                    "c0": {
+                        "id": "conn-1",
+                        "label": "1",
+                        "evseId": "CH*WWZ*E1001",
+                        "status": {"simple": "Available"},
+                        "cp": {
+                            "id": "cp-1",
+                            "publicName": "Garage 1",
+                            "connectors": [
+                                {"id": "conn-1", "label": "1", "evseId": "CH*WWZ*E1001", "status": {"simple": "Available"}},
+                                {"id": "conn-1b", "label": "2", "evseId": "CH*WWZ*E1002", "status": {"simple": "Occupied"}},
+                            ],
+                        },
+                    },
+                    "c1": None,
+                },
+            },
+        )
+
+        res = self.client.get_connectors_batch(
+            evse_ids=["https://qr.wwz.ch/CH*WWZ*E1001"],
+            connector_ids=["missing"],
+        )
+        self.mock_session.post.assert_called_once()
+        payload = self.mock_session.post.call_args.kwargs["json"]
+        self.assertEqual(payload["operationName"], "batchConnectors")
+        self.assertEqual(payload["variables"], {"c0": "CH*WWZ*E1001", "c1": "missing"})
+        self.assertIn("c0: connectorByEvseId", payload["query"])
+        self.assertIn("c1: connector(", payload["query"])
+        self.assertEqual(set(res.keys()), {"conn-1", "conn-1b"})
+        self.assertEqual(res["conn-1"].status, "Available")
+        self.assertEqual(res["conn-1b"].status, "Occupied")
+        self.assertEqual(res["conn-1b"].cp.public_name, "Garage 1")
+
     def test_login_anonymous_stores_tokens_side_by_side(self) -> None:
         self.client.session_token = "user-sess"
         self.client.refresh_token = "user-ref"
